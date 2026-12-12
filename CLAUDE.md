@@ -12,10 +12,13 @@ If lessons resume, the code they use is in `examples/terminal` (lessons say `src
   overwrite a file that another program changed.
 - Only visible lines are laid out. Slow work (listing, searching) runs on a
   background thread. Nothing redraws while the app is idle.
+- Code help stays off until the user turns it on for a project, because checking a
+  Rust project runs its build scripts.
 - Add every command to the one table in `commands.rs`.
 
 ## Checks
 - `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`
+- `cargo test -- --ignored` also tries the real rust-analyzer.
 - `src/app/tests.rs` drives the whole app with fake keys and clicks.
 - Set `RAIJU_HOME` to a temporary folder when running the app for a test, so the
   user's own session is left alone.

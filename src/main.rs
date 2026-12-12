@@ -4,6 +4,8 @@
 //! - `syntax.rs`    colours for each language
 //! - `workspace.rs` the open folder, file finding and search
 //! - `commands.rs`  every command and its keys
+//! - `code_help.rs` finds mistakes in Rust code
+//! - `server.rs`    runs the program that understands Rust
 //! - `app.rs`       what the commands do
 //! - `view.rs`      draws the text and handles typing
 //! - `panels.rs`    draws everything around the text
@@ -11,9 +13,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod code_help;
 mod commands;
 mod document;
 mod panels;
+mod server;
 mod syntax;
 mod theme;
 mod view;

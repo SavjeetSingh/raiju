@@ -14,6 +14,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    code_help::{CodeHelp, Status},
     commands::{self, Command},
     document::Document,
     theme::{self, DAYLIGHT, STORM, Theme},
@@ -111,6 +112,8 @@ pub struct Session {
     size: f32,
     light: bool,
     sidebar: Option<Sidebar>,
+    /// Projects where the user turned code help on.
+    code_help: Vec<PathBuf>,
     pub window: Option<(f32, f32)>,
     pub maximized: bool,
 }
@@ -124,6 +127,7 @@ impl Default for Session {
             size: NORMAL_SIZE,
             light: false,
             sidebar: Some(Sidebar::Files),
+            code_help: Vec::new(),
             window: None,
             maximized: false,
         }
@@ -168,6 +172,7 @@ pub struct App {
     pub find: Option<Find>,
     pub matches: Matches,
     pub search: SearchPanel,
+    pub code_help: CodeHelp,
     pub question: Option<Question>,
     /// A message for the status bar, and whether it is an error.
     pub message: Option<(String, bool)>,
@@ -190,6 +195,7 @@ pub struct App {
 impl App {
     pub fn new(ctx: &Context, session: Session, paths: Vec<PathBuf>) -> Self {
         let waker = ctx.clone();
+        let wake: Wake = Arc::new(move || waker.request_repaint());
         let mut app = Self {
             tabs: Vec::new(),
             active: 0,
@@ -212,7 +218,8 @@ impl App {
             focus_editor: true,
             had_focus: true,
             title: String::new(),
-            wake: Arc::new(move || waker.request_repaint()),
+            code_help: CodeHelp::new(session.code_help.clone(), wake.clone()),
+            wake,
             window: session.window,
             maximized: session.maximized,
         };
@@ -281,6 +288,7 @@ impl App {
             size: self.size,
             light: self.light,
             sidebar: self.sidebar,
+            code_help: self.code_help.allowed.clone(),
             window: self.window,
             maximized: self.maximized,
         }
@@ -309,15 +317,18 @@ impl App {
         self.tree = Tree::default();
         self.search.search = None;
         self.workspace = Some(Workspace::open(folder, self.wake.clone()));
+        self.code_help.forget_projects();
         self.sidebar.get_or_insert(Sidebar::Files);
     }
 
     pub fn open_file(&mut self, path: &Path) -> bool {
         let path = absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let key = workspace::path_key(&path);
+        let same = |open: &PathBuf| workspace::path_key(open) == key;
         let already = self
             .tabs
             .iter()
-            .position(|tab| tab.document.path.as_ref() == Some(&path));
+            .position(|tab| tab.document.path.as_ref().is_some_and(same));
         if let Some(index) = already {
             self.activate(index);
             return true;
@@ -450,6 +461,7 @@ impl App {
         let is_new = !path.exists();
         match self.tabs[index].document.save_as(path) {
             Ok(()) => {
+                self.code_help.saved(path);
                 self.inform(format!("Saved {}", self.tabs[index].title()));
                 if is_new {
                     self.refresh_files();
@@ -465,6 +477,7 @@ impl App {
 
     fn refresh_files(&mut self) {
         self.tree.folders.clear();
+        self.code_help.forget_projects();
         if let Some(workspace) = &mut self.workspace {
             workspace.refresh(self.wake.clone());
         }
@@ -521,6 +534,43 @@ impl App {
         }
     }
 
+    // ---- Code help ----
+
+    /// The active file's Cargo project, if it is a Rust file in one.
+    pub fn project(&mut self) -> Option<PathBuf> {
+        let file = self.tabs.get(self.active)?.document.path.as_deref();
+        let folder = self.workspace.as_ref().map(|space| space.root.as_path());
+        self.code_help.project(file, folder)
+    }
+
+    fn toggle_code_help(&mut self) {
+        let Some(root) = self.project() else {
+            self.fail("Open a Rust file in a Cargo project first");
+            return;
+        };
+        match self.code_help.status(&root) {
+            Status::Off => self.code_help.turn_on(root),
+            _ => self.code_help.turn_off(&root),
+        }
+    }
+
+    fn next_problem(&mut self) {
+        let root = self.project();
+        let (Some(root), Some(tab)) = (root, self.tab()) else {
+            self.fail("Open a Rust file in a Cargo project first");
+            return;
+        };
+        match self.code_help.status(&root) {
+            Status::Off => self.inform("Code help is off for this project"),
+            Status::Loading => self.inform("Still reading the project"),
+            Status::Failed(reason) => self.fail(reason),
+            Status::Ready { .. } => match self.code_help.next_problem(&root, &tab.document) {
+                Some((path, place)) => self.open_at(&path, place.line, place.column, 0),
+                None => self.inform("No problems found"),
+            },
+        }
+    }
+
     // ---- Commands ----
 
     pub fn run(&mut self, command: Command, ctx: &Context) {
@@ -573,6 +623,8 @@ impl App {
                     self.go_to(line, column, 0);
                 }
             }
+            Command::NextProblem => self.next_problem(),
+            Command::ToggleCodeHelp => self.toggle_code_help(),
             Command::Find => self.show_find(false),
             Command::Replace => self.show_find(true),
             Command::FindNext => self.find_next(true),
@@ -1044,6 +1096,10 @@ impl App {
         self.shortcuts(&ctx);
         self.update_matches();
         self.draw(ui);
+        let folder = self.workspace.as_ref().map(|space| space.root.as_path());
+        if let Some(wait) = self.code_help.update(&mut self.tabs, folder) {
+            ctx.request_repaint_after(wait);
+        }
 
         let nothing_focused = ctx.memory(|memory| memory.focused().is_none());
         let covered = self.picker.is_some() || self.question.is_some();

@@ -91,6 +91,28 @@ struct Change {
     after: Vec<Selection>,
 }
 
+/// A stretch of text as a language server describes it. Lines and columns count from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Place {
+    pub line: usize,
+    pub column: usize,
+    pub end_line: usize,
+    pub end_column: usize,
+}
+
+/// A mistake found in the code.
+#[derive(Clone, Debug)]
+pub struct Problem {
+    /// Where it is now. Moves along as the text around it changes.
+    pub range: Range<usize>,
+    /// Where it was when it was reported.
+    pub place: Place,
+    pub error: bool,
+    pub message: String,
+    /// Found by checking the saved files, so it says nothing new until the next save.
+    pub from_save: bool,
+}
+
 /// What the file looked like on disk when we last read or wrote it.
 type DiskStamp = Option<(SystemTime, u64)>;
 
@@ -111,6 +133,9 @@ pub struct Document {
     /// Increases on every change to the text.
     pub revision: u64,
     changed_from: Option<usize>,
+    pub problems: Vec<Problem>,
+    /// The text was read again, so `problems` must be filled in again.
+    pub problems_outdated: bool,
 }
 
 impl Document {
@@ -143,6 +168,8 @@ impl Document {
             stamp: None,
             revision: 0,
             changed_from: Some(0),
+            problems: Vec::new(),
+            problems_outdated: true,
         }
     }
 
@@ -255,6 +282,47 @@ impl Document {
     /// The first line changed since the last call, so colours can be recomputed from there.
     pub fn take_changed_from(&mut self) -> Option<usize> {
         self.changed_from.take()
+    }
+
+    /// Replaces the known problems with a new report about this text.
+    pub fn show_problems(&mut self, report: &[Problem]) {
+        let old = std::mem::take(&mut self.problems);
+        let unsaved = self.is_dirty();
+        self.problems = report
+            .iter()
+            .map(|new| {
+                // With unsaved edits, these places still describe the saved file. If we
+                // were already following the problem, we know better where it is now.
+                let followed = old.iter().find(|old| {
+                    unsaved
+                        && new.from_save
+                        && old.from_save
+                        && old.place == new.place
+                        && old.message == new.message
+                });
+                let range = followed.map_or_else(
+                    || {
+                        let start = self.offset(new.place.line, new.place.column);
+                        let end = self.offset(new.place.end_line, new.place.end_column);
+                        start..end.max(start)
+                    },
+                    |old| old.range.clone(),
+                );
+                Problem {
+                    range,
+                    ..new.clone()
+                }
+            })
+            .collect();
+        self.problems_outdated = false;
+    }
+
+    /// The problem at a position, errors first.
+    pub fn problem_at(&self, at: usize) -> Option<&Problem> {
+        self.problems
+            .iter()
+            .filter(|problem| problem.range.start <= at && at <= problem.range.end)
+            .min_by_key(|problem| (!problem.error, problem.range.len()))
     }
 
     // ---- Reading ----
@@ -745,6 +813,16 @@ impl Document {
         if let Some(first) = edits.first() {
             let line = self.line_of(first.range.start);
             self.changed_from = Some(self.changed_from.map_or(line, |from| from.min(line)));
+        }
+        for problem in &mut self.problems {
+            let Range { start, end } = problem.range;
+            let start_now = position_after(edits, start);
+            // Follow the last letter, so text typed after a problem stays out of it.
+            let end_now = match end > start {
+                true => position_after(edits, end - 1) + 1,
+                false => start_now,
+            };
+            problem.range = start_now..end_now.max(start_now);
         }
         for edit in edits.iter().rev() {
             self.rope.remove(edit.range.clone());

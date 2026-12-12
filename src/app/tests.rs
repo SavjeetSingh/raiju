@@ -9,6 +9,8 @@ struct Driver {
     app: App,
     folder: PathBuf,
     clipboard: String,
+    /// All text drawn in the last frame.
+    drawn: String,
 }
 
 const CTRL: Modifiers = Modifiers::COMMAND;
@@ -31,6 +33,7 @@ impl Driver {
             app,
             folder,
             clipboard: String::new(),
+            drawn: String::new(),
         };
         driver.settle();
         driver
@@ -52,6 +55,10 @@ impl Driver {
         };
         let mut output = self.ctx.run_ui(input, |ui| self.app.frame(ui));
         output.textures_delta.clear();
+        self.drawn.clear();
+        for shape in &output.shapes {
+            collect_text(&shape.shape, &mut self.drawn);
+        }
         for command in output.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = command {
                 self.clipboard = text;
@@ -115,6 +122,17 @@ impl Driver {
 
     fn on_disk(&self, file: &str) -> String {
         fs::read_to_string(self.folder.join(file)).unwrap()
+    }
+}
+
+fn collect_text(shape: &egui::Shape, text: &mut String) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect_text(shape, text)),
+        egui::Shape::Text(shape) => {
+            text.push_str(shape.galley.text());
+            text.push('\n');
+        }
+        _ => {}
     }
 }
 
@@ -391,4 +409,59 @@ fn huge_files_and_long_lines_stay_fast() {
         assert!(each.as_millis() < 100, "{file}: {each:?} per key");
         assert!(d.text().ends_with("abcdefghij\n"));
     }
+}
+
+#[test]
+fn problems_are_drawn_and_explained() {
+    use crate::document::{Place, Problem};
+    let mut d = Driver::new("problems", &[("a.rs", "one two\n  three\n\nlast")]);
+    d.app.sidebar = None;
+    d.open("a.rs");
+    let problem = |line, column, end_line, end_column, error, message: &str| Problem {
+        range: 0..0,
+        place: Place {
+            line,
+            column,
+            end_line,
+            end_column,
+        },
+        error,
+        message: message.into(),
+        from_save: false,
+    };
+    let problems = [
+        problem(0, 4, 2, 0, false, "over three lines"),
+        problem(3, 4, 3, 4, true, "missing at the very end"),
+        problem(90, 0, 99, 9, true, "past the end"),
+    ];
+    // Without a server, the app clears problems after each frame.
+    let show = |d: &mut Driver, events| {
+        d.app.tabs[0].document.show_problems(&problems);
+        d.step(events);
+        d.drawn.clone()
+    };
+    let drawn = show(&mut d, vec![]);
+    assert!(drawn.contains("a.rs") && !drawn.contains("over three"));
+    d.app.go_to(1, 3, 0);
+    let drawn = show(&mut d, vec![]);
+    assert!(drawn.contains("over three lines"), "in the status bar");
+    d.app.go_to(0, 0, 0);
+
+    let font = egui::FontId::monospace(d.app.size);
+    let (letter, row) = d.ctx.fonts_mut(|f| {
+        let row = (f.row_height(&font) * 1.3).round();
+        (f.glyph_width(&font, '0'), row)
+    });
+    let mut point = |line: f32, column: f32| {
+        let at = pos2((6.0 + column + 0.5) * letter, 34.0 + (line + 0.5) * row);
+        show(&mut d, vec![Event::PointerMoved(at)]);
+        // The pointer has to rest for a moment first.
+        (0..90).for_each(|_| drop(show(&mut d, vec![])));
+        show(&mut d, vec![])
+    };
+    assert!(!point(0.0, 1.0).contains("over three"));
+    assert!(point(0.0, 5.0).contains("over three"));
+    assert!(!point(1.0, 0.0).contains("over three"), "skips the indent");
+    assert!(point(1.0, 3.0).contains("over three"));
+    assert!(point(3.0, 4.0).contains("missing at the very end"));
 }

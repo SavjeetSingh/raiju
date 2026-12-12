@@ -9,6 +9,7 @@ use eframe::egui::{
 
 use crate::{
     app::{Answer, App, PickerAction, Question, Sidebar, Tree},
+    code_help::Status,
     commands::{self, Command},
     theme::Theme,
     view,
@@ -608,43 +609,63 @@ impl App {
         let frame = Frame::new()
             .fill(theme.panel)
             .inner_margin(Margin::symmetric(12, 0));
+        let project = self.project();
+        let mut run = None;
         Panel::bottom("status")
             .exact_size(26.0)
             .resizable(false)
             .frame(frame)
             .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
+                // The right side goes first, and the left side gets the space that remains.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 18.0;
-                    let quiet = |text: String| RichText::new(text).size(12.0).color(theme.dim);
-                    if let Some((text, is_error)) = &self.message {
-                        let color = if *is_error { theme.error } else { theme.text };
-                        ui.label(RichText::new(text).size(12.0).color(color));
-                    } else if let Some(path) = self.tab().and_then(|t| t.document.path.as_ref()) {
-                        let shown = match &self.workspace {
-                            Some(workspace) => workspace.relative(path),
-                            None => path.display().to_string(),
-                        };
-                        ui.label(quiet(shown));
+                    if let Some(tab) = self.tab() {
+                        place_in_file(ui, tab, theme);
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let Some(tab) = self.tab() else { return };
-                        let document = &tab.document;
-                        ui.label(quiet(tab.highlighter.language.name.into()));
-                        ui.label(quiet(document.line_ending().into()));
-                        ui.label(quiet(document.indent_name()));
-                        let primary = document.primary();
-                        let (line, column) = document.position(primary.head);
-                        let mut place = format!("Line {}, column {}", line + 1, column + 1);
-                        let cursors = document.selections().len();
-                        if cursors > 1 {
-                            place = format!("{cursors} cursors");
-                        } else if !primary.is_empty() {
-                            place += &format!(" ({} selected)", primary.range().len());
-                        }
-                        ui.label(quiet(place));
+                    if let Some(root) = project {
+                        run = help_status(ui, self.code_help.status(&root), theme);
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let (text, color) = self.status_text(theme);
+                        let text = RichText::new(text).size(12.0).color(color);
+                        ui.add(egui::Label::new(text).truncate());
                     });
                 });
             });
+        match run {
+            Some(HelpClick::Run(command)) => {
+                let ctx = ui.ctx().clone();
+                self.run(command, &ctx);
+            }
+            Some(HelpClick::Restart) => {
+                if let Some(root) = self.project() {
+                    self.code_help.restart(&root);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// A message, or else the problem at the cursor, or else the file's name.
+    fn status_text(&self, theme: &Theme) -> (String, Color32) {
+        if let Some((text, is_error)) = &self.message {
+            let color = if *is_error { theme.error } else { theme.text };
+            return (text.clone(), color);
+        }
+        let Some(document) = self.tab().map(|tab| &tab.document) else {
+            return (String::new(), theme.dim);
+        };
+        if let Some(problem) = document.problem_at(document.primary().head) {
+            let first_line = problem.message.lines().next().unwrap_or_default();
+            let color = view::problem_color(problem.error, theme);
+            return (first_line.to_string(), color);
+        }
+        let shown = match (&self.workspace, &document.path) {
+            (Some(workspace), Some(path)) => workspace.relative(path),
+            (None, Some(path)) => path.display().to_string(),
+            (_, None) => String::new(),
+        };
+        (shown, theme.dim)
     }
 
     fn welcome(&mut self, ui: &mut Ui, theme: &Theme) {
@@ -800,6 +821,79 @@ pub const BOLT: [[f32; 2]; 6] = [
     [0.92, 0.40],
     [0.54, 0.40],
 ];
+
+fn place_in_file(ui: &mut Ui, tab: &view::Tab, theme: &Theme) {
+    let quiet = |text: String| RichText::new(text).size(12.0).color(theme.dim);
+    let document = &tab.document;
+    ui.label(quiet(tab.highlighter.language.name.into()));
+    ui.label(quiet(document.line_ending().into()));
+    ui.label(quiet(document.indent_name()));
+    let primary = document.primary();
+    let (line, column) = document.position(primary.head);
+    let mut place = format!("Line {}, column {}", line + 1, column + 1);
+    let cursors = document.selections().len();
+    if cursors > 1 {
+        place = format!("{cursors} cursors");
+    } else if !primary.is_empty() {
+        place += &format!(" ({} selected)", primary.range().len());
+    }
+    ui.label(quiet(place));
+}
+
+enum HelpClick {
+    Run(Command),
+    Restart,
+}
+
+/// What code help found in the project. Returns what a click on it should do.
+fn help_status(ui: &mut Ui, status: Status, theme: &Theme) -> Option<HelpClick> {
+    let some = |count: usize, name: &str| match count {
+        1 => format!("1 {name}"),
+        _ => format!("{count} {name}s"),
+    };
+    let (text, color, hint, click) = match status {
+        Status::Off => (
+            "Turn on code help".to_string(),
+            theme.accent,
+            "Underlines mistakes in this project. This runs the project's build scripts, so \
+             only turn it on for code you trust."
+                .to_string(),
+            Some(HelpClick::Run(Command::ToggleCodeHelp)),
+        ),
+        Status::Loading => (
+            "Reading the project…".to_string(),
+            theme.dim,
+            "Big projects can take a minute the first time.".to_string(),
+            None,
+        ),
+        Status::Failed(reason) => (
+            "Code help stopped".to_string(),
+            theme.error,
+            format!("{reason}\n\nClick to try again."),
+            Some(HelpClick::Restart),
+        ),
+        Status::Ready { errors, warnings } => {
+            let hint = "Some mistakes only show up after saving. Click or press F8 to go to \
+                        the next one.";
+            let (text, color) = match (errors, warnings) {
+                (0, 0) => ("No problems".to_string(), theme.dim),
+                (0, _) => (some(warnings, "warning"), theme.warning),
+                (_, 0) => (some(errors, "error"), theme.error),
+                _ => {
+                    let both = [some(errors, "error"), some(warnings, "warning")];
+                    (both.join(", "), theme.error)
+                }
+            };
+            let click = HelpClick::Run(Command::NextProblem);
+            (text, color, hint.to_string(), Some(click))
+        }
+    };
+    let text = RichText::new(text).size(12.0).color(color);
+    let button = ui
+        .add(egui::Button::new(text).frame(false))
+        .on_hover_text(hint);
+    click.filter(|_| button.clicked())
+}
 
 fn draw_bolt(ui: &Ui, rect: Rect, color: Color32) {
     let at = |index: usize| rect.min + rect.size() * egui::Vec2::from(BOLT[index]);

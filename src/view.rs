@@ -140,7 +140,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, matches: &Matches, theme: &Theme, size: 
     if !tab.highlighter.read_to(&tab.document, last, SCAN_BUDGET) {
         ui.ctx().request_repaint();
     }
-    paint(
+    let problems = paint(
         ui,
         tab,
         matches,
@@ -149,6 +149,13 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, matches: &Matches, theme: &Theme, size: 
         first..last + 1,
         &response,
     );
+    let pointed = response.hover_pos().and_then(|pointer| {
+        let under = |(place, _): &&(Rect, usize)| place.contains(pointer);
+        problems.iter().find(under)
+    });
+    if let Some((_, index)) = pointed {
+        explain(&response, &tab.document, *index, theme);
+    }
     response
 }
 
@@ -463,6 +470,41 @@ fn position_at(ui: &Ui, tab: &Tab, metrics: &Metrics, pointer: Pos2) -> usize {
 
 // ---- Painting ----
 
+/// Shows the message of the problem under the pointer, and any others at the same place.
+fn explain(response: &Response, document: &Document, index: usize, theme: &Theme) {
+    let pointed = &document.problems[index].range;
+    egui::Tooltip::for_enabled(response)
+        .at_pointer()
+        .show(|ui| {
+            ui.set_max_width(560.0);
+            let overlaps = |range: &Range<usize>| {
+                range.start <= pointed.end.max(pointed.start) && pointed.start <= range.end
+            };
+            let here = document.problems.iter().filter(|p| overlaps(&p.range));
+            for problem in here.take(4) {
+                let color = problem_color(problem.error, theme);
+                ui.label(egui::RichText::new(&problem.message).color(color));
+            }
+        });
+}
+
+pub fn problem_color(error: bool, theme: &Theme) -> Color32 {
+    if error { theme.error } else { theme.warning }
+}
+
+/// A wavy line along the bottom of `place`.
+fn wave(painter: &egui::Painter, place: Rect, color: Color32) {
+    const STEP: f32 = 2.5;
+    let count = (place.width() / STEP).ceil() as usize;
+    let points = (0..=count).map(|index| {
+        let x = (place.left() + index as f32 * STEP).min(place.right());
+        let y = place.bottom() - if index % 2 == 0 { 1.0 } else { 3.0 };
+        egui::pos2(x, y)
+    });
+    painter.line(points.collect(), Stroke::new(1.2, color));
+}
+
+/// Returns where problems were drawn, with their positions in the document's list.
 fn paint(
     ui: &mut Ui,
     tab: &Tab,
@@ -471,7 +513,7 @@ fn paint(
     metrics: &Metrics,
     lines: Range<usize>,
     response: &Response,
-) {
+) -> Vec<(Rect, usize)> {
     let document = &tab.document;
     let painter = ui.painter_at(metrics.area);
     painter.rect_filled(metrics.area, 0.0, theme.editor);
@@ -491,6 +533,15 @@ fn paint(
         .ranges
         .partition_point(|range| range.end <= window.start);
     let mut guide_depth = 0;
+    let mut problems = Vec::new();
+    // Warnings first, so errors are drawn over them.
+    let mut near: Vec<usize> = (0..document.problems.len())
+        .filter(|index| {
+            let range = &document.problems[*index].range;
+            range.start <= window.end && range.end >= window.start
+        })
+        .collect();
+    near.sort_by_key(|index| document.problems[*index].error);
 
     for line in lines {
         let y = top(line);
@@ -562,6 +613,32 @@ fn paint(
         let x = origin + drawn.first as f32 * metrics.letter;
         inside.galley(egui::pos2(x, y), drawn.galley.clone(), theme.text);
 
+        for index in &near {
+            let problem = &document.problems[*index];
+            let range = &problem.range;
+            let first_line = range.start >= start;
+            // A problem over several lines skips the space before each one.
+            let from = if first_line {
+                range.start
+            } else {
+                start + indent
+            };
+            let to = range.end.min(end);
+            if range.start > end || range.end < start || (!first_line && to <= from) {
+                continue;
+            }
+            let from = drawn.x(from - start);
+            // Something missing has no width, so always mark at least one letter.
+            let to = drawn
+                .x(to.max(range.start) - start)
+                .max(from + metrics.letter);
+            let place = row(from, to).intersect(metrics.text);
+            if place.is_positive() {
+                wave(&inside, place, problem_color(problem.error, theme));
+                problems.push((place, *index));
+            }
+        }
+
         for selection in document.selections() {
             if selection.head < start || selection.head > end {
                 continue;
@@ -600,6 +677,9 @@ fn paint(
         );
     }
     scrollbar(tab, matches, theme, metrics, &painter, response);
+    // Errors were drawn last, so look at them first.
+    problems.reverse();
+    problems
 }
 
 fn scrollbar(
@@ -627,6 +707,14 @@ fn scrollbar(
         );
         let active = tab.dragging_bar || response.hover_pos().is_some_and(|p| p.x >= left);
         painter.rect_filled(thumb, 3.0, if active { theme.faint } else { theme.border });
+    }
+    for error in [false, true] {
+        let all = document.problems.iter().filter(|p| p.error == error);
+        for problem in all {
+            let mark = y(document.line_of(problem.range.start) as f64);
+            let color = problem_color(error, theme);
+            painter.hline(left + 3.0..=right - 3.0, mark, Stroke::new(2.0, color));
+        }
     }
     // A mark for each search result. Beyond a few thousand they would only overlap.
     let step = matches.ranges.len().div_ceil(2_000).max(1);

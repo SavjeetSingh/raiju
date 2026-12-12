@@ -74,6 +74,17 @@ impl Workspace {
     }
 }
 
+/// For telling whether two paths are the same file. Windows ignores upper and
+/// lower case, and accepts either slash.
+pub fn path_key(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        path.to_lowercase().replace('/', "\\")
+    } else {
+        path.into_owned()
+    }
+}
+
 /// Everything except hidden files and files ignored by Git.
 fn walker(root: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
