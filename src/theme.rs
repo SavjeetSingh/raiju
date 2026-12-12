@@ -1,0 +1,187 @@
+//! Colours and fonts.
+
+use std::{fs, sync::Arc};
+
+use eframe::egui::{
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
+    Visuals,
+};
+
+use crate::syntax::Token;
+
+pub struct Theme {
+    pub dark: bool,
+    pub editor: Color32,
+    pub panel: Color32,
+    pub raised: Color32,
+    pub border: Color32,
+    pub text: Color32,
+    pub dim: Color32,
+    pub faint: Color32,
+    pub accent: Color32,
+    pub selection: Color32,
+    pub current_line: Color32,
+    pub found: Color32,
+    pub found_current: Color32,
+    pub error: Color32,
+    comment: Color32,
+    string: Color32,
+    number: Color32,
+    keyword: Color32,
+    kind: Color32,
+    function: Color32,
+    attribute: Color32,
+    punctuation: Color32,
+}
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// Night sky with one lightning-yellow accent.
+pub static STORM: Theme = Theme {
+    dark: true,
+    editor: rgb(0x10141c),
+    panel: rgb(0x0b0e14),
+    raised: rgb(0x1a202c),
+    border: rgb(0x1f2633),
+    text: rgb(0xd5dae5),
+    dim: rgb(0x8a94a8),
+    faint: rgb(0x4a5468),
+    accent: rgb(0xffd166),
+    selection: rgb(0x2a3f5f),
+    current_line: rgb(0x161b26),
+    found: rgb(0x4a4020),
+    found_current: rgb(0x8a6d1c),
+    error: rgb(0xff7b86),
+    comment: rgb(0x6b778d),
+    string: rgb(0x9fd49a),
+    number: rgb(0xf2a97e),
+    keyword: rgb(0xc3a1f5),
+    kind: rgb(0x7fd4d0),
+    function: rgb(0x82b4ff),
+    attribute: rgb(0xe8b86b),
+    punctuation: rgb(0x9aa5ba),
+};
+
+pub static DAYLIGHT: Theme = Theme {
+    dark: false,
+    editor: rgb(0xfdfdfb),
+    panel: rgb(0xf1f1ed),
+    raised: rgb(0xffffff),
+    border: rgb(0xdcdcd5),
+    text: rgb(0x262b36),
+    dim: rgb(0x5d6575),
+    faint: rgb(0xa3a9b5),
+    accent: rgb(0x9a6700),
+    selection: rgb(0xc4dbfb),
+    current_line: rgb(0xf4f4ef),
+    found: rgb(0xfdeeb5),
+    found_current: rgb(0xfbcf4f),
+    error: rgb(0xc2303f),
+    comment: rgb(0x6f7785),
+    string: rgb(0x2b7a3d),
+    number: rgb(0xb3511d),
+    keyword: rgb(0x7a3fc4),
+    kind: rgb(0x0f7373),
+    function: rgb(0x1f5fc4),
+    attribute: rgb(0x8f6200),
+    punctuation: rgb(0x535b6b),
+};
+
+impl Theme {
+    pub fn token(&self, token: Token) -> Color32 {
+        match token {
+            Token::Plain => self.text,
+            Token::Comment => self.comment,
+            Token::Text => self.string,
+            Token::Number | Token::Constant => self.number,
+            Token::Keyword => self.keyword,
+            Token::Type => self.kind,
+            Token::Function => self.function,
+            Token::Attribute => self.attribute,
+            Token::Punctuation => self.punctuation,
+        }
+    }
+
+    pub fn apply(&self, ctx: &egui::Context) {
+        let mut visuals = if self.dark {
+            Visuals::dark()
+        } else {
+            Visuals::light()
+        };
+        visuals.panel_fill = self.panel;
+        visuals.window_fill = self.raised;
+        visuals.window_stroke = Stroke::new(1.0, self.border);
+        visuals.extreme_bg_color = self.editor;
+        visuals.override_text_color = Some(self.text);
+        visuals.hyperlink_color = self.accent;
+        visuals.selection.bg_fill = self.selection;
+        visuals.selection.stroke = Stroke::new(1.0, self.accent);
+        let radius = CornerRadius::same(5);
+        let widgets = &mut visuals.widgets;
+        for (style, fill, border) in [
+            (&mut widgets.noninteractive, self.panel, self.border),
+            (&mut widgets.inactive, self.raised, self.border),
+            (&mut widgets.hovered, self.selection, self.faint),
+            (&mut widgets.active, self.selection, self.accent),
+            (&mut widgets.open, self.raised, self.border),
+        ] {
+            style.bg_fill = fill;
+            style.weak_bg_fill = fill;
+            style.bg_stroke = Stroke::new(1.0, border);
+            style.fg_stroke = Stroke::new(1.0, self.text);
+            style.corner_radius = radius;
+            style.expansion = 0.0;
+        }
+        ctx.set_theme(if self.dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
+        ctx.all_styles_mut(|style| {
+            style.visuals = visuals.clone();
+            style.animation_time = 0.0;
+            style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+            style.spacing.button_padding = egui::vec2(9.0, 4.0);
+            style.interaction.selectable_labels = false;
+            for (name, size) in [
+                (TextStyle::Body, 13.0),
+                (TextStyle::Button, 13.0),
+                (TextStyle::Small, 11.5),
+                (TextStyle::Heading, 22.0),
+            ] {
+                style.text_styles.insert(name, FontId::proportional(size));
+            }
+        });
+    }
+}
+
+/// Prefers the fonts already on the computer, with egui's own as the fallback.
+pub fn load_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    let folder = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()) + "\\Fonts\\";
+    let wanted = [
+        (
+            FontFamily::Monospace,
+            &["CascadiaMono.ttf", "consola.ttf"][..],
+        ),
+        (FontFamily::Proportional, &["segoeui.ttf"][..]),
+    ];
+    for (family, names) in wanted {
+        let found = names
+            .iter()
+            .find_map(|name| Some((*name, fs::read(folder.clone() + name).ok()?)));
+        if let Some((name, data)) = found {
+            fonts
+                .font_data
+                .insert(name.into(), Arc::new(FontData::from_owned(data)));
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .insert(0, name.into());
+        }
+    }
+    ctx.set_fonts(fonts);
+}

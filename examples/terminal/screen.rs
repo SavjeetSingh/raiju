@@ -7,6 +7,8 @@ use crossterm::{
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 
+use crate::editor::Editor;
+
 pub struct Screen;
 
 impl Screen {
@@ -17,16 +19,28 @@ impl Screen {
         Ok(screen)
     }
 
-    pub fn draw(&mut self, lines: &[String], top: usize) -> io::Result<()> {
+    pub fn height(&self) -> io::Result<usize> {
+        let (_, rows) = terminal::size()?;
+        Ok((rows as usize).max(1))
+    }
+
+    pub fn draw(&mut self, editor: &Editor) -> io::Result<()> {
         let (columns, rows) = terminal::size()?;
+        let lines = &editor.buffer.lines;
         let mut out = stdout();
         queue!(out, Clear(ClearType::All))?;
 
-        for (row, line) in lines.iter().skip(top).take(rows as usize).enumerate() {
-            let line = line.replace('\t', "   ");
-            let visible:String = line.chars().take(columns as usize).collect();
+        let on_screen = lines.iter().skip(editor.top).take(rows as usize);
+        for (row, line) in on_screen.enumerate() {
+            let line = line.replace('\t', "    ");
+            let visible: String = line.chars().take(columns as usize).collect();
             queue!(out, MoveTo(0, row as u16), Print(visible))?;
         }
+
+        let before: String = lines[editor.row].chars().take(editor.column).collect();
+        let x = before.replace('\t', "    ").chars().count();
+        let y = editor.row - editor.top;
+        queue!(out, MoveTo(x as u16, y as u16))?;
         out.flush()
     }
 }

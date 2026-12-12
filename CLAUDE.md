@@ -1,9 +1,21 @@
 # Raiju
 
-A fast, personal code editor in Rust. It runs in the terminal first.
+A fast, personal code editor in Rust: a native window, no browser inside.
 
-**The user is writing this code themselves to learn.** Act as a mentor:
-- Do not edit `src/` unless asked to. Explain what to write, where, and why.
-- Give hints before full solutions, especially for the challenges.
-- Teach one stage of `ROADMAP.md` at a time, with a lesson in `lessons/`.
-- Test lesson code in a scratch copy before handing it over.
+**Lessons are paused (2026-12-12).** The user asked Claude to write the app, so
+editing `src/` is fine. The user is new to Rust: explain changes in plain words.
+If lessons resume, the code they use is in `examples/terminal` (lessons say `src/`).
+
+## Rules for the code
+- `document.rs` and `syntax.rs` never draw. Every edit goes through `Document`.
+- Never lose the user's text: ask before closing unsaved work, and never
+  overwrite a file that another program changed.
+- Only visible lines are laid out. Slow work (listing, searching) runs on a
+  background thread. Nothing redraws while the app is idle.
+- Add every command to the one table in `commands.rs`.
+
+## Checks
+- `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`
+- `src/app/tests.rs` drives the whole app with fake keys and clicks.
+- Set `RAIJU_HOME` to a temporary folder when running the app for a test, so the
+  user's own session is left alone.

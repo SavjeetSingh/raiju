@@ -1,38 +1,38 @@
 # Raiju roadmap
 
-Each stage ends with something you can run. Do them in order.
+## Working now
 
-| # | Stage | You build | Rust you learn |
-|---|-------|-----------|----------------|
-| 1 | Screen and keys | Full-screen window, key loop, clean exit | modules, `Result`, `?`, `match`, `Drop` |
-| 2 | Open a file | `raiju file.rs` shows a file and scrolls | structs, `Vec`, `String`, slices, borrowing |
-| 3 | Edit text | Cursor, insert, delete, new lines | `&mut`, UTF-8, enums, unit tests |
-| 4 | Save safely | Ctrl+S, unsaved-changes warning | file I/O, error handling |
-| 5 | Make it fast | Rope storage, redraw only what changed | crates, benchmarking, ownership |
-| 6 | Undo and redo | Ctrl+Z, Ctrl+Y | enums holding data, stacks |
-| 7 | Select and search | Selection, clipboard, find | ranges, iterators |
-| 8 | Syntax colours | Highlighting with tree-sitter | lifetimes, larger libraries |
-| 9 | Many files | Tabs and a fuzzy file finder | traits, collections |
-| 10 | Code intelligence | Errors and completion via LSP | threads, channels, JSON |
+Tabs, file tree, undo and redo, many cursors, find and replace, search in all
+files, go to file / line / symbol / definition, syntax colours, dark and light
+themes, safe saving, and reopening where you left off.
 
-After stage 4 you can use Raiju for small real edits.
+## Next, most useful first
 
-## How the code will be organised
+1. **Code intelligence**: errors, completion and exact go-to-definition, by
+   talking to language servers such as rust-analyzer. Go to definition is
+   currently a smart text search, so it can pick the wrong match.
+2. **Git**: mark changed lines beside the line numbers.
+3. **File tree**: create, rename and delete files.
+4. **Terminal** inside the window.
+5. **Word wrap**, and showing text while it is composed (Chinese, Japanese...).
 
-| File | Job | Arrives in |
-|------|-----|-----------|
-| `src/main.rs` | Starts the app, runs the event loop | stage 1 |
-| `src/screen.rs` | The only file that draws to the terminal | stage 1 |
-| `src/buffer.rs` | The text itself. Knows nothing about the screen | stage 2 |
-| `src/editor.rs` | Cursor, scrolling, and what each key does | stage 3 |
+## How the code is organised
 
-The important rule: **`buffer.rs` never draws, and `screen.rs` never edits text.**
-That lets you test editing without a screen, change how text is stored in
-stage 5 without rewriting the rest, and add a graphical window later.
+| File | Job |
+|------|-----|
+| `src/main.rs` | Opens the window |
+| `src/app.rs` | Open files, saving, and what each command does |
+| `src/document.rs` | The text: cursors, editing, undo, saving |
+| `src/view.rs` | Shows a document; handles typing and the mouse |
+| `src/panels.rs` | Tabs, sidebar, find bar, pop-ups, status bar |
+| `src/commands.rs` | The list of commands and their keys |
+| `src/syntax.rs` | Syntax colours |
+| `src/workspace.rs` | Listing and searching a folder |
+| `src/theme.rs` | Colours and fonts |
+| `examples/terminal/` | The terminal editor from the lessons |
 
-## What keeps it fast
+## Lessons (paused)
 
-1. Sleep until a key arrives. Never run a busy loop.
-2. Draw only the lines that are visible, however large the file is.
-3. Collect all drawing commands, then send them to the terminal once.
-4. Measure with `--release` before optimising anything.
+Lessons 1 to 3 are complete. Run that editor with
+`cargo run --example terminal -- src/main.rs`.
+Where a lesson says `src/`, look in `examples/terminal/`.

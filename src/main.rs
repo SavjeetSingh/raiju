@@ -1,38 +1,88 @@
-mod buffer;
-mod screen;
+//! Raiju, a fast personal code editor.
+//!
+//! - `document.rs`  the text, cursors, undo and saving
+//! - `syntax.rs`    colours for each language
+//! - `workspace.rs` the open folder, file finding and search
+//! - `commands.rs`  every command and its keys
+//! - `app.rs`       what the commands do
+//! - `view.rs`      draws the text and handles typing
+//! - `panels.rs`    draws everything around the text
 
-use std::{env, io};
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+mod app;
+mod commands;
+mod document;
+mod panels;
+mod syntax;
+mod theme;
+mod view;
+mod workspace;
 
-use buffer::Buffer;
-use screen::Screen;
+use std::path::PathBuf;
 
-fn main() -> io::Result<()> {
-    let Some(path) = env::args().nth(1) else {
-        println!("Usage: raiju <file>");
-        return Ok(());
+use eframe::egui::{IconData, ViewportBuilder};
+
+use app::{App, Session};
+
+fn main() -> eframe::Result {
+    let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let session = Session::load();
+    let (width, height) = session.window.unwrap_or((1200.0, 780.0));
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_title("Raiju")
+            .with_app_id("raiju")
+            .with_inner_size([width.max(500.0), height.max(350.0)])
+            .with_min_inner_size([500.0, 350.0])
+            .with_maximized(session.maximized)
+            .with_icon(icon()),
+        ..Default::default()
     };
-    let buffer = Buffer::open(&path)?;
-    let last = buffer.lines.len().saturating_sub(1);
+    eframe::run_native(
+        "Raiju",
+        options,
+        Box::new(|creation| Ok(Box::new(App::new(&creation.egui_ctx, session, paths)))),
+    )
+}
 
-    let mut screen = Screen::new()?;
-    let mut top = 0;
-
-    loop {
-        screen.draw(&buffer.lines, top)?;
-
-        if let Event::Key(key) = event::read()? {
-            if key.kind != KeyEventKind::Press {
-                continue;
-            }
-            match (key.modifiers, key.code) {
-                (KeyModifiers::CONTROL, KeyCode::Char('q')) => break,
-                (_, KeyCode::Up) => top = top.saturating_sub(1),
-                (_, KeyCode::Down) => top = (top + 1).min(last),
-                _ => {}
+/// Draws the lightning bolt on a dark tile, smoothed by sampling each pixel 16 times.
+fn icon() -> IconData {
+    const SIZE: usize = 64;
+    const SAMPLES: usize = 4;
+    let inside = |x: f32, y: f32| {
+        let points = panels::BOLT.map(|[x, y]| [0.2 + x * 0.6, 0.12 + y * 0.76]);
+        let mut inside = false;
+        for (index, [ax, ay]) in points.into_iter().enumerate() {
+            let [bx, by] = points[(index + 1) % points.len()];
+            if (ay > y) != (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax {
+                inside = !inside;
             }
         }
+        inside
+    };
+    let mut rgba = Vec::with_capacity(SIZE * SIZE * 4);
+    for pixel in 0..SIZE * SIZE {
+        let hits = (0..SAMPLES * SAMPLES)
+            .filter(|sample| {
+                let x = (pixel % SIZE) as f32 + (sample % SAMPLES) as f32 / SAMPLES as f32;
+                let y = (pixel / SIZE) as f32 + (sample / SAMPLES) as f32 / SAMPLES as f32;
+                inside(x / SIZE as f32, y / SIZE as f32)
+            })
+            .count();
+        let part = hits as f32 / (SAMPLES * SAMPLES) as f32;
+        let (back, bolt) = (theme::STORM.panel, theme::STORM.accent);
+        let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * part) as u8;
+        rgba.extend([
+            mix(back.r(), bolt.r()),
+            mix(back.g(), bolt.g()),
+            mix(back.b(), bolt.b()),
+            255,
+        ]);
     }
-    Ok(())
+    IconData {
+        rgba,
+        width: SIZE as u32,
+        height: SIZE as u32,
+    }
 }

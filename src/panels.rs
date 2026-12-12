@@ -1,0 +1,833 @@
+//! Everything around the text: tabs, sidebar, search bar, pop-ups and status bar.
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{
+    self, Align, Align2, CentralPanel, Color32, CornerRadius, FontId, Frame, Id, Key, Layout,
+    Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, vec2,
+};
+
+use crate::{
+    app::{Answer, App, PickerAction, Question, Sidebar, Tree},
+    commands::{self, Command},
+    theme::Theme,
+    view,
+    workspace::{Found, SearchOptions, read_folder},
+};
+
+const ROW: f32 = 24.0;
+
+impl App {
+    pub fn draw(&mut self, ui: &mut Ui) {
+        let theme = self.theme();
+        self.status_bar(ui, theme);
+        if self.sidebar.is_some() {
+            Panel::left("sidebar")
+                .default_size(240.0)
+                .size_range(150.0..=600.0)
+                .frame(Frame::new().fill(theme.panel))
+                .show(ui, |ui| self.sidebar(ui, theme));
+        }
+        if !self.tabs.is_empty() {
+            Panel::top("tabs")
+                .exact_size(34.0)
+                .resizable(false)
+                .frame(Frame::new().fill(theme.panel))
+                .show(ui, |ui| self.tab_bar(ui, theme));
+            if self.find.is_some() {
+                Panel::top("find")
+                    .resizable(false)
+                    .frame(
+                        Frame::new()
+                            .fill(theme.panel)
+                            .inner_margin(Margin::symmetric(10, 6)),
+                    )
+                    .show(ui, |ui| self.find_bar(ui, theme));
+            }
+        }
+        CentralPanel::default()
+            .frame(Frame::new().fill(theme.editor))
+            .show(ui, |ui| match self.tabs.get_mut(self.active) {
+                Some(tab) => {
+                    view::show(ui, tab, &self.matches, theme, self.size);
+                }
+                None => self.welcome(ui, theme),
+            });
+        self.picker(ui, theme);
+        self.question(ui, theme);
+    }
+
+    // ---- Tabs ----
+
+    fn tab_bar(&mut self, ui: &mut Ui, theme: &Theme) {
+        let mut activate = None;
+        let mut close = None;
+        ScrollArea::horizontal()
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.horizontal(|ui| {
+                    for (index, tab) in self.tabs.iter().enumerate() {
+                        let active = index == self.active;
+                        let color = if active { theme.text } else { theme.dim };
+                        let font = FontId::proportional(13.0);
+                        let title = ui.painter().layout_no_wrap(tab.title(), font, color);
+                        let size = vec2(title.size().x + 48.0, 34.0);
+                        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                        let cross = Rect::from_center_size(
+                            rect.right_center() - vec2(17.0, 0.0),
+                            vec2(18.0, 18.0),
+                        );
+                        let on_cross = response.hover_pos().is_some_and(|p| cross.contains(p));
+                        let painter = ui.painter();
+                        if active {
+                            painter.rect_filled(rect, 0.0, theme.editor);
+                            let line = Rect::from_min_size(rect.min, vec2(rect.width(), 2.0));
+                            painter.rect_filled(line, 0.0, theme.accent);
+                        }
+                        let at =
+                            egui::pos2(rect.left() + 14.0, rect.center().y - title.size().y / 2.0);
+                        painter.galley(at, title, color);
+                        if tab.document.is_dirty() && !on_cross {
+                            painter.circle_filled(cross.center(), 4.0, theme.accent);
+                        } else if response.hovered() || active {
+                            draw_cross(ui, cross, theme, on_cross);
+                        }
+                        // The pointer may already be gone, as after a tap on a touch screen.
+                        let hit_cross = response.clicked()
+                            && response
+                                .interact_pointer_pos()
+                                .is_some_and(|p| cross.contains(p));
+                        if response.middle_clicked() || hit_cross {
+                            close = Some(index);
+                        } else if response.clicked() {
+                            activate = Some(index);
+                        }
+                        if active
+                            && ui.memory(|m| m.data.get_temp(Id::unique("shown_tab")))
+                                != Some(index)
+                        {
+                            response.scroll_to_me(None);
+                            ui.memory_mut(|m| m.data.insert_temp(Id::unique("shown_tab"), index));
+                        }
+                        if let Some(path) = &tab.document.path {
+                            response.on_hover_text(path.display().to_string());
+                        }
+                    }
+                });
+            });
+        if let Some(index) = activate {
+            self.activate(index);
+        }
+        if let Some(index) = close {
+            self.close_tab(index);
+        }
+    }
+
+    // ---- Sidebar ----
+
+    fn sidebar(&mut self, ui: &mut Ui, theme: &Theme) {
+        ui.add_space(5.0);
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            for (side, name) in [(Sidebar::Files, "Files"), (Sidebar::Search, "Search")] {
+                let chosen = self.sidebar == Some(side);
+                let color = if chosen { theme.text } else { theme.dim };
+                let label = ui.add(
+                    egui::Button::new(RichText::new(name).color(color))
+                        .fill(if chosen {
+                            theme.raised
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(Stroke::NONE),
+                );
+                if label.clicked() {
+                    self.sidebar = Some(side);
+                    self.search.take_focus = side == Sidebar::Search;
+                }
+            }
+        });
+        ui.add_space(4.0);
+        match self.sidebar {
+            Some(Sidebar::Search) => self.search_panel(ui, theme),
+            _ => self.file_tree(ui, theme),
+        }
+    }
+
+    fn file_tree(&mut self, ui: &mut Ui, theme: &Theme) {
+        let Some(workspace) = &self.workspace else {
+            ui.vertical_centered(|ui| {
+                ui.add_space(20.0);
+                ui.label(RichText::new("No folder open").color(theme.dim));
+                ui.add_space(6.0);
+                if ui.button("Open folder").clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.run(Command::OpenFolder, &ctx);
+                }
+            });
+            return;
+        };
+        let mut rows = Vec::new();
+        self.tree.rows(&workspace.root, 0, &mut rows);
+        let current = self.tab().and_then(|tab| tab.document.path.clone());
+        let mut toggle = None;
+        let mut open = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ScrollArea::vertical()
+            .auto_shrink(false)
+            .show_rows(ui, ROW, rows.len(), |ui, shown| {
+                for (path, is_folder, depth) in &rows[shown] {
+                    let width = ui.available_width();
+                    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
+                    let selected = current.as_ref() == Some(path);
+                    if selected || response.hovered() {
+                        let fill = if selected {
+                            theme.raised
+                        } else {
+                            theme.current_line
+                        };
+                        ui.painter().rect_filled(rect, 0.0, fill);
+                    }
+                    let left = rect.left() + 14.0 + *depth as f32 * 14.0;
+                    if *is_folder {
+                        let centre = egui::pos2(left + 3.0, rect.center().y);
+                        draw_arrow(ui, centre, self.tree.expanded.contains(path), theme.dim);
+                    }
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let color = if *is_folder || selected {
+                        theme.text
+                    } else {
+                        theme.dim
+                    };
+                    let clip = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                    clip.text(
+                        egui::pos2(left + 14.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        name,
+                        FontId::proportional(13.0),
+                        color,
+                    );
+                    if response.clicked() {
+                        if *is_folder {
+                            toggle = Some(path.clone());
+                        } else {
+                            open = Some(path.clone());
+                        }
+                    }
+                    response.context_menu(|ui| {
+                        if ui.button("Copy path").clicked() {
+                            ui.ctx().copy_text(path.display().to_string());
+                            ui.close();
+                        }
+                        if ui.button("Show in file manager").clicked() {
+                            show_in_file_manager(path);
+                            ui.close();
+                        }
+                    });
+                }
+            });
+        if let Some(path) = toggle
+            && !self.tree.expanded.remove(&path)
+        {
+            self.tree.expanded.insert(path);
+        }
+        if let Some(path) = open {
+            self.open_file(&path);
+        }
+    }
+
+    fn search_panel(&mut self, ui: &mut Ui, theme: &Theme) {
+        let mut changed = false;
+        Frame::new()
+            .inner_margin(Margin::symmetric(10, 2))
+            .show(ui, |ui| {
+                let input = ui.add(
+                    TextEdit::singleline(&mut self.search.query)
+                        .hint_text("Search all files")
+                        .margin(vec2(8.0, 5.0))
+                        .desired_width(f32::INFINITY),
+                );
+                if std::mem::take(&mut self.search.take_focus) {
+                    input.request_focus();
+                }
+                changed |= input.changed();
+                ui.horizontal(|ui| changed |= option_buttons(ui, &mut self.search.options, theme));
+                let status = match (&self.search.error, &self.search.search) {
+                    (Some(error), _) => error.clone(),
+                    (None, Some(search)) if search.running => "Searching…".into(),
+                    (None, Some(search)) => match search.found.len() {
+                        0 => "Nothing found".into(),
+                        1 => "1 match".into(),
+                        count => format!("{count} matches"),
+                    },
+                    _ => String::new(),
+                };
+                ui.label(RichText::new(status).small().color(theme.dim));
+            });
+        if changed {
+            self.start_search();
+        }
+
+        let Some(search) = &self.search.search else {
+            return;
+        };
+        // A heading for each file, then each of its lines with a match.
+        enum Row<'a> {
+            File(&'a Path),
+            Match(usize),
+        }
+        let mut rows = Vec::new();
+        let mut last: Option<&Found> = None;
+        for (index, found) in search.found.iter().enumerate() {
+            let same_file = last.is_some_and(|last| last.path == found.path);
+            if !same_file {
+                rows.push(Row::File(&found.path));
+            }
+            if !same_file || last.is_some_and(|last| last.line != found.line) {
+                rows.push(Row::Match(index));
+            }
+            last = Some(found);
+        }
+        let mut open = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ScrollArea::vertical()
+            .auto_shrink(false)
+            .show_rows(ui, ROW, rows.len(), |ui, shown| {
+                for row in &rows[shown] {
+                    let width = ui.available_width();
+                    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
+                    if response.hovered() && matches!(row, Row::Match(_)) {
+                        ui.painter().rect_filled(rect, 0.0, theme.current_line);
+                    }
+                    let (text, indent, color, font) = match row {
+                        Row::File(path) => {
+                            let name = self.workspace.as_ref().map(|space| space.relative(path));
+                            (
+                                name.unwrap_or_default(),
+                                10.0,
+                                theme.accent,
+                                FontId::proportional(12.5),
+                            )
+                        }
+                        Row::Match(index) => {
+                            let found = &search.found[*index];
+                            let text = format!(
+                                "{:>4}  {}",
+                                found.line + 1,
+                                found.preview.replace('\t', " ")
+                            );
+                            (text, 10.0, theme.dim, FontId::monospace(12.0))
+                        }
+                    };
+                    let clip = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                    let at = egui::pos2(rect.left() + indent, rect.center().y);
+                    clip.text(at, Align2::LEFT_CENTER, text, font, color);
+                    if let (Row::Match(index), true) = (row, response.clicked()) {
+                        open = Some(*index);
+                    }
+                }
+            });
+        if let Some(index) = open
+            && let Some(search) = self.search.search.take()
+        {
+            self.open_found(&search.found[index]);
+            self.search.search = Some(search);
+        }
+    }
+
+    // ---- Find and replace ----
+
+    fn find_bar(&mut self, ui: &mut Ui, theme: &Theme) {
+        let count = self.matches.ranges.len();
+        let current = self.matches.current;
+        let Some(find) = &mut self.find else { return };
+        let mut next = None;
+        let mut replace = None;
+        let mut close = false;
+        ui.horizontal(|ui| {
+            let input = ui.add(
+                TextEdit::singleline(&mut find.query)
+                    .hint_text("Find")
+                    .margin(vec2(8.0, 4.0))
+                    .desired_width(280.0),
+            );
+            if std::mem::take(&mut find.take_focus) {
+                input.request_focus();
+                select_all_text(ui, input.id, &find.query);
+            }
+            if input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                next = Some(!ui.input(|i| i.modifiers.shift));
+                input.request_focus();
+            }
+            option_buttons(ui, &mut find.options, theme);
+            let status = match (&find.error, current) {
+                (Some(error), _) => error.clone(),
+                _ if find.query.is_empty() => String::new(),
+                (None, _) if count == 0 => "Nothing found".into(),
+                (None, Some(index)) => format!("{} of {count}", index + 1),
+                (None, None) => format!("{count} matches"),
+            };
+            let color = if find.error.is_some() {
+                theme.error
+            } else {
+                theme.dim
+            };
+            ui.label(RichText::new(status).color(color));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (rect, response) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                draw_cross(ui, rect, theme, response.hovered());
+                close |= response.on_hover_text("Close (Esc)").clicked();
+                if ui.button("Next").on_hover_text("Enter").clicked() {
+                    next = Some(true);
+                }
+                if ui.button("Previous").on_hover_text("Shift+Enter").clicked() {
+                    next = Some(false);
+                }
+            });
+        });
+        if find.replacing {
+            ui.horizontal(|ui| {
+                let input = ui.add(
+                    TextEdit::singleline(&mut find.replacement)
+                        .hint_text("Replace with")
+                        .margin(vec2(8.0, 4.0))
+                        .desired_width(280.0),
+                );
+                if input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    replace = Some(false);
+                    input.request_focus();
+                }
+                if ui.button("Replace").clicked() {
+                    replace = Some(false);
+                }
+                if ui.button("Replace all").clicked() {
+                    replace = Some(true);
+                }
+            });
+        }
+        if close || ui.input(|input| input.key_pressed(Key::Escape)) {
+            self.close_find();
+        } else if let Some(forward) = next {
+            self.find_next(forward);
+        } else if let Some(all) = replace {
+            self.replace(all);
+        }
+    }
+
+    // ---- Pop-ups ----
+
+    fn picker(&mut self, ui: &mut Ui, theme: &Theme) {
+        self.fill_picker();
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        let count = picker.items.len();
+        let mut moved = false;
+        let mut chosen = None;
+        let mut close = false;
+        ctx.input_mut(|input| {
+            let none = egui::Modifiers::NONE;
+            if input.consume_key(none, Key::ArrowDown) && count > 0 {
+                picker.chosen = (picker.chosen + 1) % count;
+                moved = true;
+            }
+            if input.consume_key(none, Key::ArrowUp) && count > 0 {
+                picker.chosen = (picker.chosen + count - 1) % count;
+                moved = true;
+            }
+            if input.consume_key(none, Key::Enter) {
+                chosen = Some(picker.chosen);
+            }
+            close |= input.consume_key(none, Key::Escape);
+        });
+        let screen = ctx.content_rect();
+        let width = 620.0f32.min(screen.width() - 40.0);
+        let area = egui::Area::new(Id::unique("picker"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(
+                screen.center().x - width / 2.0,
+                screen.top() + 48.0,
+            ))
+            .show(&ctx, |ui| {
+                popup_frame(theme).show(ui, |ui| {
+                    ui.set_width(width);
+                    let input = ui.add(
+                        TextEdit::singleline(&mut picker.query)
+                            .hint_text("File name.   > commands   : line   @ symbol")
+                            .margin(vec2(10.0, 8.0))
+                            .desired_width(f32::INFINITY),
+                    );
+                    if !input.has_focus() {
+                        input.request_focus();
+                        // Put the cursor after the prefix, not before it.
+                        place_text_cursor(ui, input.id, picker.query.chars().count());
+                    }
+                    ui.add_space(4.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if count == 0 {
+                        ui.label(RichText::new("  Nothing matches").color(theme.dim));
+                    }
+                    let tallest = (screen.height() - 160.0).clamp(ROW, 420.0);
+                    ScrollArea::vertical().max_height(tallest).show(ui, |ui| {
+                        for (index, item) in picker.items.iter().enumerate() {
+                            let size = vec2(ui.available_width(), 26.0);
+                            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                            let selected = index == picker.chosen;
+                            if selected || response.hovered() {
+                                let fill = if selected {
+                                    theme.selection
+                                } else {
+                                    theme.current_line
+                                };
+                                ui.painter().rect_filled(rect, 4.0, fill);
+                            }
+                            if selected && moved {
+                                response.scroll_to_me(None);
+                            }
+                            let font = FontId::proportional(13.5);
+                            let clip = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                            let name = clip.text(
+                                rect.left_center() + vec2(10.0, 0.0),
+                                Align2::LEFT_CENTER,
+                                &item.label,
+                                font,
+                                theme.text,
+                            );
+                            let room = Rect::from_min_max(
+                                egui::pos2(name.right() + 16.0, rect.top()),
+                                rect.max,
+                            );
+                            clip.with_clip_rect(room.intersect(clip.clip_rect())).text(
+                                rect.right_center() - vec2(10.0, 0.0),
+                                Align2::RIGHT_CENTER,
+                                &item.detail,
+                                FontId::proportional(12.0),
+                                theme.dim,
+                            );
+                            if response.clicked() {
+                                chosen = Some(index);
+                            }
+                        }
+                    });
+                });
+            });
+        let outside = ctx.input(|input| {
+            input.pointer.any_pressed()
+                && input
+                    .pointer
+                    .interact_pos()
+                    .is_some_and(|at| !area.response.rect.contains(at))
+        });
+        let action: Option<PickerAction> = chosen
+            .and_then(|index| picker.items.get(index))
+            .map(|item| item.action.clone());
+        if let Some(action) = action {
+            self.pick(action, &ctx);
+        } else if close || outside {
+            self.close_picker();
+        }
+    }
+
+    fn question(&mut self, ui: &mut Ui, theme: &Theme) {
+        let Some(question) = self.question else {
+            return;
+        };
+        let name = |index: usize| {
+            self.tabs
+                .get(index)
+                .map(|tab| tab.title())
+                .unwrap_or_default()
+        };
+        let (title, text, save, discard) = match question {
+            Question::CloseTab(index) => (
+                format!("Save changes to {}?", name(index)),
+                "If you don't save, your changes will be lost.".to_string(),
+                "Save",
+                "Don't save",
+            ),
+            Question::Quit => {
+                let dirty: Vec<String> = self
+                    .tabs
+                    .iter()
+                    .filter(|tab| tab.document.is_dirty())
+                    .map(|tab| tab.title())
+                    .collect();
+                (
+                    "Save your changes before quitting?".into(),
+                    format!("Not saved yet: {}", dirty.join(", ")),
+                    "Save all",
+                    "Don't save",
+                )
+            }
+            Question::Conflict(index) => (
+                format!("{} changed on disk", name(index)),
+                "Another program changed this file after you opened it.".to_string(),
+                "Keep my version",
+                "Load the other version",
+            ),
+        };
+        let mut answer = None;
+        let modal = egui::Modal::new(Id::unique("question"))
+            .frame(popup_frame(theme).inner_margin(18))
+            .show(ui.ctx(), |ui| {
+                ui.set_width(400.0);
+                ui.label(RichText::new(title).size(16.0).strong());
+                ui.add_space(6.0);
+                ui.label(RichText::new(text).color(theme.dim));
+                ui.add_space(16.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let save_button = ui.button(RichText::new(save).color(theme.accent));
+                    if ui.memory(|memory| memory.focused().is_none_or(|id| id == view::editor_id()))
+                    {
+                        save_button.request_focus();
+                    }
+                    if save_button.clicked() {
+                        answer = Some(Answer::Save);
+                    }
+                    if ui.button(discard).clicked() {
+                        answer = Some(Answer::Discard);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(Answer::Cancel);
+                    }
+                });
+            });
+        if modal.should_close() {
+            answer = answer.or(Some(Answer::Cancel));
+        }
+        if let Some(answer) = answer {
+            self.answer(answer);
+        }
+    }
+
+    // ---- Status bar and welcome screen ----
+
+    fn status_bar(&mut self, ui: &mut Ui, theme: &Theme) {
+        let frame = Frame::new()
+            .fill(theme.panel)
+            .inner_margin(Margin::symmetric(12, 0));
+        Panel::bottom("status")
+            .exact_size(26.0)
+            .resizable(false)
+            .frame(frame)
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 18.0;
+                    let quiet = |text: String| RichText::new(text).size(12.0).color(theme.dim);
+                    if let Some((text, is_error)) = &self.message {
+                        let color = if *is_error { theme.error } else { theme.text };
+                        ui.label(RichText::new(text).size(12.0).color(color));
+                    } else if let Some(path) = self.tab().and_then(|t| t.document.path.as_ref()) {
+                        let shown = match &self.workspace {
+                            Some(workspace) => workspace.relative(path),
+                            None => path.display().to_string(),
+                        };
+                        ui.label(quiet(shown));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let Some(tab) = self.tab() else { return };
+                        let document = &tab.document;
+                        ui.label(quiet(tab.highlighter.language.name.into()));
+                        ui.label(quiet(document.line_ending().into()));
+                        ui.label(quiet(document.indent_name()));
+                        let primary = document.primary();
+                        let (line, column) = document.position(primary.head);
+                        let mut place = format!("Line {}, column {}", line + 1, column + 1);
+                        let cursors = document.selections().len();
+                        if cursors > 1 {
+                            place = format!("{cursors} cursors");
+                        } else if !primary.is_empty() {
+                            place += &format!(" ({} selected)", primary.range().len());
+                        }
+                        ui.label(quiet(place));
+                    });
+                });
+            });
+    }
+
+    fn welcome(&mut self, ui: &mut Ui, theme: &Theme) {
+        let mut run = None;
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() / 2.0 - 170.0).max(20.0));
+            let (rect, _) = ui.allocate_exact_size(vec2(56.0, 72.0), Sense::hover());
+            draw_bolt(ui, rect, theme.accent);
+            ui.add_space(10.0);
+            ui.heading("Raiju");
+            ui.add_space(18.0);
+            let width = 300.0;
+            for command in [
+                Command::OpenFolder,
+                Command::OpenFile,
+                Command::NewFile,
+                Command::FindFile,
+                Command::ShowCommands,
+            ] {
+                let entry = commands::entry(command);
+                let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+                if response.hovered() {
+                    ui.painter().rect_filled(rect, 5.0, theme.raised);
+                }
+                let font = FontId::proportional(13.5);
+                let painter = ui.painter();
+                painter.text(
+                    rect.left_center() + vec2(12.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    entry.name,
+                    font.clone(),
+                    theme.text,
+                );
+                painter.text(
+                    rect.right_center() - vec2(12.0, 0.0),
+                    Align2::RIGHT_CENTER,
+                    commands::keys_text(entry),
+                    font,
+                    theme.dim,
+                );
+                if response.clicked() {
+                    run = Some(command);
+                }
+            }
+        });
+        if let Some(command) = run {
+            let ctx = ui.ctx().clone();
+            self.run(command, &ctx);
+        }
+    }
+}
+
+impl Tree {
+    /// Lists the visible rows, reading each folder from disk the first time it is shown.
+    fn rows(&mut self, folder: &Path, depth: usize, rows: &mut Vec<(PathBuf, bool, usize)>) {
+        let entries = self
+            .folders
+            .entry(folder.to_path_buf())
+            .or_insert_with(|| read_folder(folder))
+            .clone();
+        for (path, is_folder) in entries {
+            let open = is_folder && self.expanded.contains(&path);
+            rows.push((path.clone(), is_folder, depth));
+            if open {
+                self.rows(&path, depth + 1, rows);
+            }
+        }
+    }
+}
+
+fn option_buttons(ui: &mut Ui, options: &mut SearchOptions, theme: &Theme) -> bool {
+    let mut changed = false;
+    for (on, label, hint) in [
+        (&mut options.case, "Aa", "Match upper and lower case"),
+        (&mut options.word, "Word", "Match whole words only"),
+        (&mut options.regex, ".*", "Use a regular expression"),
+    ] {
+        let color = if *on { theme.accent } else { theme.dim };
+        let button = egui::Button::new(RichText::new(label).color(color)).selected(*on);
+        if ui.add(button).on_hover_text(hint).clicked() {
+            *on = !*on;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn popup_frame(theme: &Theme) -> Frame {
+    Frame::new()
+        .fill(theme.raised)
+        .stroke(Stroke::new(1.0, theme.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(8)
+        .shadow(egui::Shadow {
+            offset: [0, 8],
+            blur: 28,
+            spread: 0,
+            color: Color32::from_black_alpha(90),
+        })
+}
+
+fn place_text_cursor(ui: &Ui, id: Id, at: usize) {
+    let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    let cursor = egui::text::CCursor::new(at);
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+    state.store(ui.ctx(), id);
+}
+
+fn select_all_text(ui: &Ui, id: Id, text: &str) {
+    let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    let (start, end) = (
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(text.chars().count()),
+    );
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(start, end)));
+    state.store(ui.ctx(), id);
+}
+
+fn draw_cross(ui: &Ui, rect: Rect, theme: &Theme, hovered: bool) {
+    let painter = ui.painter();
+    if hovered {
+        painter.rect_filled(rect, 4.0, theme.border);
+    }
+    let color = if hovered { theme.text } else { theme.dim };
+    let inner = Rect::from_center_size(rect.center(), vec2(7.0, 7.0));
+    let stroke = Stroke::new(1.3, color);
+    painter.line_segment([inner.left_top(), inner.right_bottom()], stroke);
+    painter.line_segment([inner.right_top(), inner.left_bottom()], stroke);
+}
+
+fn draw_arrow(ui: &Ui, centre: Pos2, open: bool, color: Color32) {
+    let points = if open {
+        [vec2(-3.5, -2.0), vec2(0.0, 2.0), vec2(3.5, -2.0)]
+    } else {
+        [vec2(-2.0, -3.5), vec2(2.0, 0.0), vec2(-2.0, 3.5)]
+    };
+    let [a, b, c] = points.map(|offset| centre + offset);
+    let stroke = Stroke::new(1.3, color);
+    ui.painter().line_segment([a, b], stroke);
+    ui.painter().line_segment([b, c], stroke);
+}
+
+/// The lightning bolt, as points in a 1 by 1 square. The app icon uses it too.
+pub const BOLT: [[f32; 2]; 6] = [
+    [0.62, 0.0],
+    [0.08, 0.56],
+    [0.46, 0.56],
+    [0.36, 1.0],
+    [0.92, 0.40],
+    [0.54, 0.40],
+];
+
+fn draw_bolt(ui: &Ui, rect: Rect, color: Color32) {
+    let at = |index: usize| rect.min + rect.size() * egui::Vec2::from(BOLT[index]);
+    // Two halves, because only convex shapes can be filled directly.
+    for half in [[0, 1, 2, 5], [2, 3, 4, 5]] {
+        let points = half.map(at).to_vec();
+        ui.painter()
+            .add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+    }
+    // Each half has soft edges, which would show as a thin line where they meet.
+    ui.painter()
+        .line_segment([at(2), at(5)], Stroke::new(1.5, color));
+}
+
+fn show_in_file_manager(path: &Path) {
+    let mut command = if cfg!(windows) {
+        let mut command = std::process::Command::new("explorer");
+        command.arg(format!("/select,{}", path.display()));
+        command
+    } else {
+        let program = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let mut command = std::process::Command::new(program);
+        command.arg(path.parent().unwrap_or(path));
+        command
+    };
+    let _ = command.spawn();
+}
