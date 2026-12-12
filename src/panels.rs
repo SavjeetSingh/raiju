@@ -8,9 +8,13 @@ use eframe::egui::{
 };
 
 use crate::{
-    app::{Answer, App, PickerAction, Question, Sidebar, Tree},
+    app::{
+        Answer, App, PickerAction, Question, Sidebar, Tree,
+        files::{What, name_of},
+    },
     code_help::Status,
     commands::{self, Command},
+    complete::Item,
     theme::Theme,
     view,
     workspace::{Found, SearchOptions, read_folder},
@@ -50,11 +54,18 @@ impl App {
             .frame(Frame::new().fill(theme.editor))
             .show(ui, |ui| match self.tabs.get_mut(self.active) {
                 Some(tab) => {
-                    view::show(ui, tab, &self.matches, theme, self.size);
+                    // The list of suggestions has the screen to itself.
+                    let about = match (&self.hover, &self.suggestions) {
+                        (Some(hover), None) => hover.pieces.as_slice(),
+                        _ => &[],
+                    };
+                    view::show(ui, tab, &self.matches, about, theme, self.size);
                 }
                 None => self.welcome(ui, theme),
             });
+        self.suggestions(ui, theme);
         self.picker(ui, theme);
+        self.name_box(ui, theme);
         self.question(ui, theme);
     }
 
@@ -174,6 +185,15 @@ impl App {
         let current = self.tab().and_then(|tab| tab.document.path.clone());
         let mut toggle = None;
         let mut open = None;
+        let mut action = None;
+        // Behind the rows, for a right-click on the space that is left.
+        let root = workspace.root.clone();
+        ui.interact(
+            ui.available_rect_before_wrap(),
+            Id::unique("empty_tree"),
+            Sense::click(),
+        )
+        .context_menu(|ui| new_menu(ui, &root, &mut action));
         ui.spacing_mut().item_spacing.y = 0.0;
         ScrollArea::vertical()
             .auto_shrink(false)
@@ -217,6 +237,24 @@ impl App {
                         }
                     }
                     response.context_menu(|ui| {
+                        let folder = if *is_folder {
+                            Some(path.as_path())
+                        } else {
+                            path.parent()
+                        };
+                        if let Some(folder) = folder {
+                            new_menu(ui, folder, &mut action);
+                            ui.separator();
+                        }
+                        if ui.button("Rename…").clicked() {
+                            action = Some(TreeAction::Name(What::Rename(path.clone())));
+                            ui.close();
+                        }
+                        if ui.button("Delete…").clicked() {
+                            action = Some(TreeAction::Delete(path.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
                         if ui.button("Copy path").clicked() {
                             ui.ctx().copy_text(path.display().to_string());
                             ui.close();
@@ -235,6 +273,11 @@ impl App {
         }
         if let Some(path) = open {
             self.open_file(&path);
+        }
+        match action {
+            Some(TreeAction::Name(what)) => self.ask_name(what),
+            Some(TreeAction::Delete(path)) => self.ask_delete(path),
+            None => {}
         }
     }
 
@@ -531,10 +574,134 @@ impl App {
         }
     }
 
-    fn question(&mut self, ui: &mut Ui, theme: &Theme) {
-        let Some(question) = self.question else {
+    // ---- Suggestions ----
+
+    fn suggestions(&mut self, ui: &mut Ui, theme: &Theme) {
+        let caret = self.tab().and_then(|tab| tab.caret);
+        let (Some(list), Some(caret)) = (&mut self.suggestions, caret) else {
             return;
         };
+        let ctx = ui.ctx().clone();
+        let screen = ctx.content_rect();
+        let width = 460.0f32.min(screen.width() - 20.0);
+        let height = ROW * list.shown.len().min(9) as f32 + 8.0;
+        // Below the line, or above it when there is no room.
+        let below = caret.bottom() + 4.0;
+        let top = if below + height + 30.0 < screen.bottom() {
+            below
+        } else {
+            (caret.top() - height - 4.0).max(screen.top())
+        };
+        let most_left = (screen.right() - width - 10.0).max(screen.left());
+        let left = (caret.left() - 12.0).clamp(screen.left(), most_left);
+        let moved = std::mem::take(&mut list.moved);
+        let mut clicked = None;
+        egui::Area::new(Id::unique("suggestions"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(left, top))
+            .constrain(false)
+            .show(&ctx, |ui| {
+                popup_frame(theme).inner_margin(4).show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ScrollArea::vertical()
+                        .max_height(height - 8.0)
+                        .show(ui, |ui| {
+                            for (index, item) in list.shown.iter().enumerate() {
+                                let item = &list.items[*item];
+                                let response = suggestion(ui, item, index == list.chosen, theme);
+                                if index == list.chosen && moved {
+                                    response.scroll_to_me(None);
+                                }
+                                if response.clicked() {
+                                    clicked = Some(index);
+                                }
+                            }
+                        });
+                });
+            });
+        if let Some(index) = clicked {
+            list.chosen = index;
+            self.accept_suggestion();
+        }
+    }
+
+    /// Asks for the name of something new, or a new name.
+    fn name_box(&mut self, ui: &mut Ui, theme: &Theme) {
+        let root = self.workspace.as_ref().map(|space| space.root.clone());
+        let Some(naming) = &mut self.naming else {
+            return;
+        };
+        let place = |folder: &Path| match &root {
+            Some(root) if folder != root => format!(" in {}", name_of(folder)),
+            _ => String::new(),
+        };
+        let (title, button) = match &naming.what {
+            What::File(folder) => (format!("New file{}", place(folder)), "Create"),
+            What::Folder(folder) => (format!("New folder{}", place(folder)), "Create"),
+            What::Rename(path) => (format!("Rename {}", name_of(path)), "Rename"),
+        };
+        let mut accept = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(Id::unique("name"))
+            .frame(popup_frame(theme).inner_margin(18))
+            .show(ui.ctx(), |ui| {
+                ui.set_width(400.0);
+                ui.label(RichText::new(title).size(16.0).strong());
+                ui.add_space(10.0);
+                let hint = match naming.what {
+                    What::File(_) => "Name, such as notes.txt or folder/notes.txt",
+                    _ => "Name",
+                };
+                let input = ui.add(
+                    TextEdit::singleline(&mut naming.text)
+                        .id(Id::unique("name_text"))
+                        .hint_text(hint)
+                        .margin(vec2(10.0, 8.0))
+                        .desired_width(f32::INFINITY),
+                );
+                if input.changed() {
+                    naming.error = None;
+                }
+                if input.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                    accept = true;
+                }
+                if std::mem::take(&mut naming.fresh) {
+                    // Keep the ending, as it is rarely the part to change.
+                    let end = match naming.text.rfind('.') {
+                        Some(dot) if dot > 0 => dot,
+                        _ => naming.text.len(),
+                    };
+                    select_all_text(ui, input.id, &naming.text[..end]);
+                    input.request_focus();
+                }
+                let error = naming.error.as_deref().unwrap_or_default();
+                ui.add_space(4.0);
+                ui.label(RichText::new(error).color(theme.error));
+                ui.add_space(8.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let text = RichText::new(button).color(theme.accent);
+                    accept |= ui.button(text).clicked();
+                    cancel |= ui.button("Cancel").clicked();
+                });
+            });
+        if accept {
+            self.accept_name();
+            if self.naming.is_some() {
+                // Enter took the focus away, and there is something to correct.
+                let id = Id::unique("name_text");
+                ui.memory_mut(|memory| memory.request_focus(id));
+            }
+        } else if cancel || modal.should_close() {
+            self.close_naming();
+        }
+    }
+
+    fn question(&mut self, ui: &mut Ui, theme: &Theme) {
+        let Some(question) = self.question.clone() else {
+            return;
+        };
+        let deleting = matches!(question, Question::Delete(_));
         let name = |index: usize| {
             self.tabs
                 .get(index)
@@ -568,6 +735,19 @@ impl App {
                 "Keep my version",
                 "Load the other version",
             ),
+            Question::Delete(path) => {
+                let text = if path.is_dir() {
+                    "The folder and everything in it go to the recycle bin."
+                } else {
+                    "It goes to the recycle bin, so you can still get it back."
+                };
+                (
+                    format!("Delete {}?", name_of(&path)),
+                    text.to_string(),
+                    "Move to recycle bin",
+                    "",
+                )
+            }
         };
         let mut answer = None;
         let modal = egui::Modal::new(Id::unique("question"))
@@ -579,19 +759,23 @@ impl App {
                 ui.label(RichText::new(text).color(theme.dim));
                 ui.add_space(16.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let save_button = ui.button(RichText::new(save).color(theme.accent));
-                    if ui.memory(|memory| memory.focused().is_none_or(|id| id == view::editor_id()))
-                    {
-                        save_button.request_focus();
-                    }
+                    let color = if deleting { theme.error } else { theme.accent };
+                    let save_button = ui.button(RichText::new(save).color(color));
                     if save_button.clicked() {
                         answer = Some(Answer::Save);
                     }
-                    if ui.button(discard).clicked() {
+                    if !discard.is_empty() && ui.button(discard).clicked() {
                         answer = Some(Answer::Discard);
                     }
-                    if ui.button("Cancel").clicked() {
+                    let cancel = ui.button("Cancel");
+                    if cancel.clicked() {
                         answer = Some(Answer::Cancel);
+                    }
+                    if ui.memory(|memory| memory.focused().is_none_or(|id| id == view::editor_id()))
+                    {
+                        // A stray Enter should never delete anything.
+                        let first = if deleting { &cancel } else { &save_button };
+                        first.request_focus();
                     }
                 });
             });
@@ -736,6 +920,22 @@ impl Tree {
     }
 }
 
+enum TreeAction {
+    Name(What),
+    Delete(PathBuf),
+}
+
+fn new_menu(ui: &mut Ui, folder: &Path, action: &mut Option<TreeAction>) {
+    if ui.button("New file…").clicked() {
+        *action = Some(TreeAction::Name(What::File(folder.to_path_buf())));
+        ui.close();
+    }
+    if ui.button("New folder…").clicked() {
+        *action = Some(TreeAction::Name(What::Folder(folder.to_path_buf())));
+        ui.close();
+    }
+}
+
 fn option_buttons(ui: &mut Ui, options: &mut SearchOptions, theme: &Theme) -> bool {
     let mut changed = false;
     for (on, label, hint) in [
@@ -822,6 +1022,52 @@ pub const BOLT: [[f32; 2]; 6] = [
     [0.54, 0.40],
 ];
 
+fn suggestion(ui: &mut Ui, item: &Item, chosen: bool, theme: &Theme) -> egui::Response {
+    let size = vec2(ui.available_width(), ROW);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    if chosen || response.hovered() {
+        let fill = if chosen {
+            theme.selection
+        } else {
+            theme.current_line
+        };
+        ui.painter().rect_filled(rect, 4.0, fill);
+    }
+    let clip = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let name = clip.text(
+        rect.left_center() + vec2(8.0, 0.0),
+        Align2::LEFT_CENTER,
+        &item.label,
+        FontId::monospace(12.5),
+        theme.text,
+    );
+    let small = FontId::proportional(11.5);
+    let kind = clip.text(
+        rect.right_center() - vec2(8.0, 0.0),
+        Align2::RIGHT_CENTER,
+        item.kind,
+        small.clone(),
+        theme.dim,
+    );
+    let room = Rect::from_min_max(
+        egui::pos2(name.right() + 14.0, rect.top()),
+        egui::pos2(kind.left() - 10.0, rect.bottom()),
+    );
+    if room.is_positive() {
+        clip.with_clip_rect(room.intersect(clip.clip_rect())).text(
+            room.left_center(),
+            Align2::LEFT_CENTER,
+            &item.detail,
+            small,
+            theme.dim,
+        );
+    }
+    response
+}
+
 fn place_in_file(ui: &mut Ui, tab: &view::Tab, theme: &Theme) {
     let quiet = |text: String| RichText::new(text).size(12.0).color(theme.dim);
     let document = &tab.document;
@@ -855,8 +1101,8 @@ fn help_status(ui: &mut Ui, status: Status, theme: &Theme) -> Option<HelpClick> 
         Status::Off => (
             "Turn on code help".to_string(),
             theme.accent,
-            "Underlines mistakes in this project. This runs the project's build scripts, so \
-             only turn it on for code you trust."
+            "Finds mistakes, suggests names and explains them. This can run code from the \
+             project, such as build scripts, so only turn it on for code you trust."
                 .to_string(),
             Some(HelpClick::Run(Command::ToggleCodeHelp)),
         ),

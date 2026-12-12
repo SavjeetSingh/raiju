@@ -2,20 +2,25 @@
 
 ## Working now
 
-Tabs, file tree, undo and redo, many cursors, find and replace, search in all
-files, go to file / line / symbol / definition, syntax colours, dark and light
-themes, safe saving, and reopening where you left off. In Rust projects, code help
-underlines mistakes as you type (rust-analyzer finds them).
+- Tabs, undo and redo, many cursors, find and replace, search in all files, go to
+  file / line / symbol, syntax colours, dark and light themes, safe saving, and
+  reopening where you left off.
+- **Code help**, once turned on for a project: underlined mistakes, suggestions
+  while typing, types on hover, exact go to definition (F12) and all uses
+  (Shift+F12). Rust uses rust-analyzer. TypeScript, JavaScript, Python, Go and
+  C/C++ need their own server too, and Raiju says how to install it.
+- **Git**: marks beside lines that changed since the last commit.
+- **Files**: right-click the file list to create, rename or delete.
+
+Code help has been tried with the real servers for Rust, TypeScript and Python.
+Go and C/C++ haven't been tried yet.
 
 ## Next, most useful first
 
-1. **More code help**: exact go-to-definition and types on hover, then
-   completion, then other languages. Go to definition is currently a smart text
-   search, so it can pick the wrong match.
-2. **Git**: mark changed lines beside the line numbers.
-3. **File tree**: create, rename and delete files.
-4. **Terminal** inside the window.
-5. **Word wrap**, and showing text while it is composed (Chinese, Japanese...).
+1. **Terminal** inside the window.
+2. **More code help**: rename a name everywhere, format on save, quick fixes.
+3. **More Git**: see the old text of a change and undo just that change.
+4. **Word wrap**, and showing text while it is composed (Chinese, Japanese...).
 
 ## How the code is organised
 
@@ -26,8 +31,14 @@ underlines mistakes as you type (rust-analyzer finds them).
 | `src/document.rs` | The text: cursors, editing, undo, saving |
 | `src/view.rs` | Shows a document; handles typing and the mouse |
 | `src/panels.rs` | Tabs, sidebar, find bar, pop-ups, status bar |
-| `src/code_help.rs` | Rust mistakes: when to check, and what was found |
-| `src/server.rs` | Runs rust-analyzer and talks to it |
+| `src/app/assist.rs` | Definitions, uses, hover and suggestions |
+| `src/app/files.rs` | Creating, renaming and deleting files |
+| `src/code_help.rs` | Keeps language servers up to date, and asks them things |
+| `src/server.rs` | Runs one language server and talks to it |
+| `src/tools.rs` | The languages, and which server each one uses |
+| `src/complete.rs` | The list of suggestions |
+| `src/hover.rs` | Types and documentation for the name under the pointer |
+| `src/git.rs` | Lines that changed since the last commit |
 | `src/commands.rs` | The list of commands and their keys |
 | `src/syntax.rs` | Syntax colours |
 | `src/workspace.rs` | Listing and searching a folder |

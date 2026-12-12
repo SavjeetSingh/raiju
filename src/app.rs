@@ -14,13 +14,21 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    code_help::{CodeHelp, Status},
+    code_help::{CodeHelp, SavedProject, Status},
     commands::{self, Command},
+    complete::Suggestions,
     document::Document,
+    hover::Hover,
     theme::{self, DAYLIGHT, STORM, Theme},
     view::{Matches, Reveal, Tab, editor_id},
     workspace::{self, Found, Search, SearchOptions, Wake, Workspace},
 };
+
+mod assist;
+pub mod files;
+
+use assist::{Looking, Waiting};
+use files::{Naming, What};
 
 const NORMAL_SIZE: f32 = 14.0;
 const MOST_MATCHES: usize = 20_000;
@@ -82,12 +90,14 @@ pub struct SearchPanel {
     pub search: Option<Search>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Question {
     CloseTab(usize),
     Quit,
     /// The file was changed by another program since it was opened.
     Conflict(usize),
+    /// Whether to move a file or folder to the recycle bin.
+    Delete(PathBuf),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -113,7 +123,7 @@ pub struct Session {
     light: bool,
     sidebar: Option<Sidebar>,
     /// Projects where the user turned code help on.
-    code_help: Vec<PathBuf>,
+    code_help: Vec<SavedProject>,
     pub window: Option<(f32, f32)>,
     pub maximized: bool,
 }
@@ -173,7 +183,14 @@ pub struct App {
     pub matches: Matches,
     pub search: SearchPanel,
     pub code_help: CodeHelp,
+    looking: Option<Looking>,
+    pub hover: Option<Hover>,
+    waiting: Option<Waiting>,
+    pub suggestions: Option<Suggestions>,
     pub question: Option<Question>,
+    pub naming: Option<Naming>,
+    /// Moves something to the recycle bin. Tests swap it for something gentler.
+    recycle: fn(&Path) -> Result<(), String>,
     /// A message for the status bar, and whether it is an error.
     pub message: Option<(String, bool)>,
     pub size: f32,
@@ -207,6 +224,8 @@ impl App {
             matches: Matches::default(),
             search: SearchPanel::default(),
             question: None,
+            naming: None,
+            recycle: files::recycle,
             message: None,
             size: session.size.clamp(8.0, 40.0),
             light: session.light,
@@ -219,6 +238,10 @@ impl App {
             had_focus: true,
             title: String::new(),
             code_help: CodeHelp::new(session.code_help.clone(), wake.clone()),
+            looking: None,
+            hover: None,
+            waiting: None,
+            suggestions: None,
             wake,
             window: session.window,
             maximized: session.maximized,
@@ -288,7 +311,7 @@ impl App {
             size: self.size,
             light: self.light,
             sidebar: self.sidebar,
-            code_help: self.code_help.allowed.clone(),
+            code_help: self.code_help.to_save(),
             window: self.window,
             maximized: self.maximized,
         }
@@ -317,7 +340,7 @@ impl App {
         self.tree = Tree::default();
         self.search.search = None;
         self.workspace = Some(Workspace::open(folder, self.wake.clone()));
-        self.code_help.forget_projects();
+        self.code_help.files_changed();
         self.sidebar.get_or_insert(Sidebar::Files);
     }
 
@@ -477,7 +500,7 @@ impl App {
 
     fn refresh_files(&mut self) {
         self.tree.folders.clear();
-        self.code_help.forget_projects();
+        self.code_help.files_changed();
         if let Some(workspace) = &mut self.workspace {
             workspace.refresh(self.wake.clone());
         }
@@ -486,6 +509,9 @@ impl App {
     /// After switching back from another program, pick up what changed on disk.
     fn check_disk(&mut self) {
         self.refresh_files();
+        for tab in &mut self.tabs {
+            tab.changes.refresh();
+        }
         let mut reloaded = Vec::new();
         let mut failed = None;
         for tab in &mut self.tabs {
@@ -531,43 +557,8 @@ impl App {
                     self.fail(format!("Can't reload: {error}"));
                 }
             }
-        }
-    }
-
-    // ---- Code help ----
-
-    /// The active file's Cargo project, if it is a Rust file in one.
-    pub fn project(&mut self) -> Option<PathBuf> {
-        let file = self.tabs.get(self.active)?.document.path.as_deref();
-        let folder = self.workspace.as_ref().map(|space| space.root.as_path());
-        self.code_help.project(file, folder)
-    }
-
-    fn toggle_code_help(&mut self) {
-        let Some(root) = self.project() else {
-            self.fail("Open a Rust file in a Cargo project first");
-            return;
-        };
-        match self.code_help.status(&root) {
-            Status::Off => self.code_help.turn_on(root),
-            _ => self.code_help.turn_off(&root),
-        }
-    }
-
-    fn next_problem(&mut self) {
-        let root = self.project();
-        let (Some(root), Some(tab)) = (root, self.tab()) else {
-            self.fail("Open a Rust file in a Cargo project first");
-            return;
-        };
-        match self.code_help.status(&root) {
-            Status::Off => self.inform("Code help is off for this project"),
-            Status::Loading => self.inform("Still reading the project"),
-            Status::Failed(reason) => self.fail(reason),
-            Status::Ready { .. } => match self.code_help.next_problem(&root, &tab.document) {
-                Some((path, place)) => self.open_at(&path, place.line, place.column, 0),
-                None => self.inform("No problems found"),
-            },
+            (Question::Delete(path), Answer::Save) => self.delete(&path),
+            (Question::Delete(_), Answer::Discard) => {}
         }
     }
 
@@ -595,6 +586,16 @@ impl App {
             Command::SaveAs => {
                 self.save_as(self.active);
             }
+            Command::RenameFile => {
+                if let Some(path) = self.saved_file() {
+                    self.ask_name(What::Rename(path));
+                }
+            }
+            Command::DeleteFile => {
+                if let Some(path) = self.saved_file() {
+                    self.ask_delete(path);
+                }
+            }
             Command::CloseTab => self.close_tab(self.active),
             Command::ReopenTab => {
                 if let Some(path) = self.closed.pop() {
@@ -615,7 +616,9 @@ impl App {
             Command::ShowCommands => self.show_picker(">"),
             Command::GoToLine => self.show_picker(":"),
             Command::GoToSymbol => self.show_picker("@"),
-            Command::GoToDefinition => self.go_to_definition(),
+            Command::GoToDefinition => self.find_definition(),
+            Command::FindUses => self.find_uses(),
+            Command::Suggest => self.suggest(),
             Command::GoBack => {
                 if let Some((path, line, column)) = self.visited.pop()
                     && self.open_file(&path)
@@ -692,12 +695,13 @@ impl App {
 
     /// Takes key presses that belong to commands before any text box sees them.
     fn shortcuts(&mut self, ctx: &Context) {
-        if self.question.is_some() {
+        if self.question.is_some() || self.naming.is_some() {
             return;
         }
         let in_editor = ctx.memory(|memory| memory.has_focus(editor_id()));
         let mut commands = Vec::new();
         let mut escape = false;
+        let mut typing = false;
         ctx.input_mut(|input| {
             input.events.retain(|event| {
                 let Event::Key {
@@ -707,8 +711,13 @@ impl App {
                     ..
                 } = event
                 else {
+                    typing |= matches!(event, Event::Text(_));
                     return true;
                 };
+                // The list is out of date if letters arrived just before this key.
+                if in_editor && !typing && modifiers.is_none() && self.suggestion_key(*key) {
+                    return false;
+                }
                 if *key == Key::Escape && in_editor && self.find.is_some() {
                     escape = true;
                     return false;
@@ -1094,15 +1103,15 @@ impl App {
         }
         self.update_definition();
         self.shortcuts(&ctx);
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.changes.update(&tab.document, &self.wake);
+        }
         self.update_matches();
         self.draw(ui);
-        let folder = self.workspace.as_ref().map(|space| space.root.as_path());
-        if let Some(wait) = self.code_help.update(&mut self.tabs, folder) {
-            ctx.request_repaint_after(wait);
-        }
+        self.update_code_help(&ctx);
 
         let nothing_focused = ctx.memory(|memory| memory.focused().is_none());
-        let covered = self.picker.is_some() || self.question.is_some();
+        let covered = self.covered();
         if (self.focus_editor || nothing_focused) && !covered {
             ctx.memory_mut(|memory| memory.request_focus(editor_id()));
         }
@@ -1111,6 +1120,11 @@ impl App {
         if self.quitting {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
+    }
+
+    /// Whether something is open in front of the text.
+    fn covered(&self) -> bool {
+        self.picker.is_some() || self.question.is_some() || self.naming.is_some()
     }
 
     fn window_events(&mut self, ctx: &Context) {
@@ -1146,6 +1160,7 @@ impl App {
             if dirty && !self.quitting {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.picker = None;
+                self.naming = None;
                 self.question = Some(Question::Quit);
             } else {
                 self.save_session();

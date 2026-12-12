@@ -91,6 +91,14 @@ struct Change {
     after: Vec<Selection>,
 }
 
+/// What a column number counts. They differ only after characters such as emoji.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Units {
+    #[default]
+    Characters,
+    Utf16,
+}
+
 /// A stretch of text as a language server describes it. Lines and columns count from 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Place {
@@ -98,6 +106,7 @@ pub struct Place {
     pub column: usize,
     pub end_line: usize,
     pub end_column: usize,
+    pub units: Units,
 }
 
 /// A mistake found in the code.
@@ -300,14 +309,8 @@ impl Document {
                         && old.place == new.place
                         && old.message == new.message
                 });
-                let range = followed.map_or_else(
-                    || {
-                        let start = self.offset(new.place.line, new.place.column);
-                        let end = self.offset(new.place.end_line, new.place.end_column);
-                        start..end.max(start)
-                    },
-                    |old| old.range.clone(),
-                );
+                let range =
+                    followed.map_or_else(|| self.range_of(&new.place), |old| old.range.clone());
                 Problem {
                     range,
                     ..new.clone()
@@ -329,6 +332,11 @@ impl Document {
 
     pub fn text(&self) -> String {
         self.rope.to_string()
+    }
+
+    /// The text as it is now, for other threads. Copying it costs next to nothing.
+    pub fn snapshot(&self) -> Rope {
+        self.rope.clone()
     }
 
     pub fn len(&self) -> usize {
@@ -378,6 +386,30 @@ impl Document {
     pub fn offset(&self, line: usize, column: usize) -> usize {
         let line = line.min(self.line_count() - 1);
         self.line_start(line) + column.min(self.line_len(line))
+    }
+
+    /// Like `offset`, for a column counted in other units.
+    pub fn offset_in(&self, line: usize, column: usize, units: Units) -> usize {
+        if units == Units::Characters || line >= self.line_count() {
+            return self.offset(line, column);
+        }
+        let text = self.line(line);
+        self.offset(line, text.utf16_cu_to_char(column.min(text.len_utf16_cu())))
+    }
+
+    /// Like `position`, with the column counted in other units.
+    pub fn position_in(&self, at: usize, units: Units) -> (usize, usize) {
+        let (line, column) = self.position(at);
+        match units {
+            Units::Characters => (line, column),
+            Units::Utf16 => (line, self.line(line).char_to_utf16_cu(column)),
+        }
+    }
+
+    pub fn range_of(&self, place: &Place) -> Range<usize> {
+        let start = self.offset_in(place.line, place.column, place.units);
+        let end = self.offset_in(place.end_line, place.end_column, place.units);
+        start..end.max(start)
     }
 
     pub fn byte_to_char(&self, byte: usize) -> usize {
@@ -645,6 +677,18 @@ impl Document {
             end += 1;
         }
         start..end
+    }
+
+    /// Where the name that ends at `at` starts. The same as `at` when there is none.
+    pub fn word_start(&self, at: usize) -> usize {
+        let mut start = at;
+        while self
+            .char_before(start)
+            .is_some_and(|c| class(c) == Class::Word)
+        {
+            start -= 1;
+        }
+        start
     }
 
     /// A whole line, including its line ending.
@@ -1352,6 +1396,17 @@ impl Document {
             .map(|(range, text)| Edit { range, text })
             .collect();
         self.change(edits, None, Kind::Other);
+    }
+
+    /// Makes several edits as one step, leaving the cursor after the one that ends at `at`.
+    pub fn complete(&mut self, mut edits: Vec<(Range<usize>, String)>, at: usize) {
+        edits.sort_by_key(|(range, _)| range.start);
+        let edits: Vec<Edit> = edits
+            .into_iter()
+            .map(|(range, text)| Edit { range, text })
+            .collect();
+        let after = Selection::caret(position_after(&edits, at));
+        self.change(edits, Some(vec![after]), Kind::Other);
     }
 }
 

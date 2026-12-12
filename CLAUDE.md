@@ -15,10 +15,12 @@ If lessons resume, the code they use is in `examples/terminal` (lessons say `src
 - Code help stays off until the user turns it on for a project, because checking a
   Rust project runs its build scripts.
 - Add every command to the one table in `commands.rs`.
+- Add a language for code help in `tools.rs`.
+- Deleting a file always asks first and uses the recycle bin.
 
 ## Checks
 - `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`
-- `cargo test -- --ignored` also tries the real rust-analyzer.
+- `cargo test -- --ignored` also tries the real servers for Rust, TypeScript and Python.
 - `src/app/tests.rs` drives the whole app with fake keys and clicks.
 - Set `RAIJU_HOME` to a temporary folder when running the app for a test, so the
   user's own session is left alone.

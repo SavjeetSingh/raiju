@@ -4,8 +4,12 @@
 //! - `syntax.rs`    colours for each language
 //! - `workspace.rs` the open folder, file finding and search
 //! - `commands.rs`  every command and its keys
-//! - `code_help.rs` finds mistakes in Rust code
-//! - `server.rs`    runs the program that understands Rust
+//! - `code_help.rs` asks other programs about the code, and shows what they find
+//! - `server.rs`    runs one of those programs and talks to it
+//! - `tools.rs`     lists them, by language
+//! - `complete.rs`  suggestions while typing
+//! - `hover.rs`     what to show about the name under the pointer
+//! - `git.rs`       marks lines that changed since the last commit
 //! - `app.rs`       what the commands do
 //! - `view.rs`      draws the text and handles typing
 //! - `panels.rs`    draws everything around the text
@@ -15,11 +19,15 @@
 mod app;
 mod code_help;
 mod commands;
+mod complete;
 mod document;
+mod git;
+mod hover;
 mod panels;
 mod server;
 mod syntax;
 mod theme;
+mod tools;
 mod view;
 mod workspace;
 

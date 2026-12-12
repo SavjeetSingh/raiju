@@ -1,8 +1,8 @@
-//! Finds mistakes in Rust code by asking rust-analyzer, and keeps it up to date with
-//! what is typed. `server.rs` does the talking.
+//! Understands code by asking language servers such as rust-analyzer, and keeps them up
+//! to date with what is typed. `server.rs` does the talking and `tools.rs` lists them.
 //!
-//! It is off until the user turns it on for a project, because checking a Rust project
-//! runs that project's build scripts.
+//! It is off until the user turns it on for a project, because reading a project can run
+//! code from it. Rust build scripts are one example.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -10,11 +10,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    document::{Document, Place, Problem},
+    document::{Document, Place, Problem, Units},
     server::{Incoming, Server, from_uri, to_uri},
+    tools::{TOOLS, Tool},
     view::Tab,
     workspace::{Wake, path_key as key},
 };
@@ -24,22 +26,76 @@ const PAUSE: Duration = Duration::from_millis(150);
 /// Bigger files are usually generated, and sending them on every pause is slow.
 const LARGEST_FILE: usize = 2_000_000;
 
+/// Folders holding other people's code, which belong to no project of the user's.
+const LIBRARIES: [&str; 4] = ["rustlib", "registry", "node_modules", "site-packages"];
+
+/// A folder of code in one language, with a server of its own.
+#[derive(Clone, PartialEq)]
+pub struct Project {
+    pub tool: &'static Tool,
+    pub folder: PathBuf,
+}
+
+/// How a project is written in the session file.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SavedProject {
+    /// Before other languages were supported, only the folder was saved.
+    Rust(PathBuf),
+    Any(String, PathBuf),
+}
+
+/// A question to a server. The number comes back with its answer.
+pub type Ticket = u64;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Question {
+    Definition,
+    Uses,
+    Hover,
+    Complete,
+}
+
+pub struct Answer {
+    pub ticket: Ticket,
+    /// The server's own words. `None` if it couldn't answer.
+    pub value: Option<Value>,
+    pub units: Units,
+    pub project: Project,
+}
+
 pub struct CodeHelp {
     /// Projects the user turned it on for.
-    pub allowed: Vec<PathBuf>,
-    projects: HashMap<PathBuf, Option<PathBuf>>,
+    allowed: Vec<Project>,
+    projects: HashMap<PathBuf, Option<Project>>,
+    /// Library files that were opened by jumping from a project. They use its server.
+    visited: HashMap<String, Project>,
     running: Vec<Running>,
+    answers: Vec<Answer>,
+    next_ticket: Ticket,
     wake: Wake,
 }
 
 struct Running {
-    root: PathBuf,
+    project: Project,
     server: Server,
     state: State,
     open: HashMap<String, OpenFile>,
     /// What the server last said about each file, including files that aren't open.
     reports: HashMap<String, Report>,
     next_report: u64,
+    units: Units,
+    /// Characters that bring up suggestions.
+    triggers: Vec<String>,
+    /// Whether the server can be asked things yet.
+    introduced: bool,
+    asked: HashMap<u64, Ticket>,
+    /// Whether problems have to be asked for.
+    wants_asking: bool,
+    /// Grows with every change sent. One file can cause problems in another.
+    edits: u64,
+    /// Files whose problems were asked for, and the version of their text.
+    checks: HashMap<u64, (String, i32)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +113,8 @@ struct OpenFile {
     /// The newest revision, and when it was first seen.
     seen: (u64, Instant),
     shown: u64,
+    /// What `Running::edits` was when its problems were last asked for.
+    checked: Option<u64>,
 }
 
 struct Report {
@@ -78,46 +136,80 @@ pub enum Status {
 }
 
 impl CodeHelp {
-    pub fn new(allowed: Vec<PathBuf>, wake: Wake) -> Self {
+    pub fn new(saved: Vec<SavedProject>, wake: Wake) -> Self {
+        let known = |saved| {
+            let (language, folder) = match saved {
+                SavedProject::Rust(folder) => ("Rust".to_string(), folder),
+                SavedProject::Any(language, folder) => (language, folder),
+            };
+            let tool = TOOLS.iter().find(|tool| tool.language == language)?;
+            Some(Project { tool, folder })
+        };
         Self {
-            allowed,
+            allowed: saved.into_iter().filter_map(known).collect(),
             projects: HashMap::new(),
+            visited: HashMap::new(),
             running: Vec::new(),
+            answers: Vec::new(),
+            next_ticket: 1,
             wake,
         }
     }
 
-    /// The Cargo project a Rust file belongs to. Inside a workspace, that's the outermost one.
-    pub fn project(&mut self, file: Option<&Path>, folder: Option<&Path>) -> Option<PathBuf> {
-        let file = file.filter(|file| file.extension().is_some_and(|kind| kind == "rs"))?;
+    pub fn to_save(&self) -> Vec<SavedProject> {
+        let save = |project: &Project| {
+            SavedProject::Any(project.tool.language.into(), project.folder.clone())
+        };
+        self.allowed.iter().map(save).collect()
+    }
+
+    /// The project a file belongs to, if its language has a server.
+    pub fn project(&mut self, file: Option<&Path>, folder: Option<&Path>) -> Option<Project> {
+        let file = file?;
         if let Some(known) = self.projects.get(file) {
             return known.clone();
         }
-        let inside = folder.filter(|folder| file.starts_with(folder));
-        let mut projects = file
-            .ancestors()
-            .skip(1)
-            .take_while(|parent| inside.is_none_or(|folder| parent.starts_with(folder)))
-            .filter(|parent| parent.join("Cargo.toml").is_file());
-        let found = match inside {
-            Some(_) => projects.last(),
-            None => projects.next(),
-        }
-        .map(Path::to_path_buf);
+        let found = match self.visited.get(&key(file)) {
+            Some(from) => Some(from.clone()),
+            None if is_library(file) => None,
+            None => Tool::for_file(file).and_then(|tool| {
+                let folder = tool.project_folder(file, folder)?;
+                Some(Project { tool, folder })
+            }),
+        };
         self.projects.insert(file.to_path_buf(), found.clone());
         found
     }
 
-    /// Looks for Cargo projects again, after files may have changed.
-    pub fn forget_projects(&mut self) {
-        self.projects.clear();
+    /// Remembers that a library file was reached from a project.
+    pub fn visit(&mut self, file: &Path, from: &Project) {
+        if (is_library(file) || !file.starts_with(&from.folder))
+            && from.tool.file_kind(file).is_some()
+        {
+            self.visited.insert(key(file), from.clone());
+            self.projects.remove(file);
+        }
     }
 
-    pub fn status(&self, root: &Path) -> Status {
-        if !self.allowed.iter().any(|allowed| allowed == root) {
+    /// Looks for projects and problems again, after files on disk may have changed.
+    pub fn files_changed(&mut self) {
+        self.projects.clear();
+        for running in &mut self.running {
+            running.edits += 1;
+        }
+    }
+
+    fn running(&self, project: &Project) -> Option<&Running> {
+        self.running
+            .iter()
+            .find(|running| running.project == *project)
+    }
+
+    pub fn status(&self, project: &Project) -> Status {
+        if !self.allowed.contains(project) {
             return Status::Off;
         }
-        let Some(running) = self.running.iter().find(|running| running.root == root) else {
+        let Some(running) = self.running(project) else {
             return Status::Loading;
         };
         match &running.state {
@@ -135,25 +227,93 @@ impl CodeHelp {
         }
     }
 
-    pub fn turn_on(&mut self, root: PathBuf) {
-        if !self.allowed.contains(&root) {
-            self.allowed.push(root);
+    pub fn turn_on(&mut self, project: Project) {
+        if !self.allowed.contains(&project) {
+            self.allowed.push(project);
         }
     }
 
-    pub fn turn_off(&mut self, root: &Path) {
-        self.allowed.retain(|allowed| allowed != root);
+    pub fn turn_off(&mut self, project: &Project) {
+        self.allowed.retain(|allowed| allowed != project);
     }
 
-    /// Starts over, for example after installing rust-analyzer.
-    pub fn restart(&mut self, root: &Path) {
-        self.running.retain(|running| running.root != root);
+    /// Starts over, for example after installing the server.
+    pub fn restart(&mut self, project: &Project) {
+        self.running.retain(|running| running.project != *project);
     }
+
+    // ---- Questions ----
+
+    /// Asks about a position. `None` if there is nobody to ask right now.
+    pub fn ask(
+        &mut self,
+        project: &Project,
+        document: &Document,
+        at: usize,
+        question: Question,
+    ) -> Option<Ticket> {
+        let running = self
+            .running
+            .iter_mut()
+            .find(|running| running.project == *project)
+            .filter(|running| running.introduced && running.state == State::Ready)?;
+        // The answer is only right if the server has the newest text.
+        running.send_text(document, true);
+        let file = running.open.get(&key(document.path.as_deref()?))?;
+        let (line, column) = document.position_in(at, running.units);
+        let mut params = json!({
+            "textDocument": { "uri": file.uri },
+            "position": { "line": line, "character": column },
+        });
+        let method = match question {
+            Question::Definition => "textDocument/definition",
+            Question::Uses => {
+                params["context"] = json!({ "includeDeclaration": true });
+                "textDocument/references"
+            }
+            Question::Hover => "textDocument/hover",
+            Question::Complete => "textDocument/completion",
+        };
+        let id = running.server.ask(method, params);
+        Some(Self::ticket(&mut self.next_ticket, running, id))
+    }
+
+    /// Asks for the rest of a suggestion, such as the import it needs.
+    pub fn resolve(&mut self, project: &Project, item: &Value) -> Option<Ticket> {
+        let running = self
+            .running
+            .iter_mut()
+            .find(|running| running.project == *project)?;
+        let id = running.server.ask("completionItem/resolve", item.clone());
+        Some(Self::ticket(&mut self.next_ticket, running, id))
+    }
+
+    fn ticket(next: &mut Ticket, running: &mut Running, id: u64) -> Ticket {
+        let ticket = *next;
+        *next += 1;
+        running.asked.insert(id, ticket);
+        ticket
+    }
+
+    pub fn take_answers(&mut self) -> Vec<Answer> {
+        std::mem::take(&mut self.answers)
+    }
+
+    /// Whether typing `c` should bring up suggestions.
+    pub fn is_trigger(&self, project: &Project, c: char) -> bool {
+        // Servers also list characters, such as quotes and spaces, that come up too often.
+        ".:@/".contains(c)
+            && self
+                .running(project)
+                .is_some_and(|running| running.triggers.iter().any(|name| *name == c.to_string()))
+    }
+
+    // ---- Problems ----
 
     /// Where the next problem is: below the cursor, then in other files, then back at the
     /// top. Warnings only count once there are no errors left.
-    pub fn next_problem(&self, root: &Path, document: &Document) -> Option<(PathBuf, Place)> {
-        let running = self.running.iter().find(|running| running.root == root)?;
+    pub fn next_problem(&self, project: &Project, document: &Document) -> Option<(PathBuf, Place)> {
+        let running = self.running(project)?;
         let here = document.path.as_deref().map(key)?;
         let all = || running.reports.values().flat_map(|report| &report.problems);
         let wanted = match all().any(|problem| problem.error) {
@@ -175,6 +335,7 @@ impl CodeHelp {
                 column,
                 end_line: line,
                 end_column: column,
+                units: Units::Characters,
             };
             Some((document.path.clone()?, place))
         };
@@ -208,29 +369,32 @@ impl CodeHelp {
 
     /// Runs every frame. Returns how soon to run again, if something is waiting.
     pub fn update(&mut self, tabs: &mut [Tab], folder: Option<&Path>) -> Option<Duration> {
-        let roots: Vec<Option<PathBuf>> = tabs
+        let projects: Vec<Option<Project>> = tabs
             .iter()
             .map(|tab| {
                 self.project(tab.document.path.as_deref(), folder)
-                    .filter(|root| self.allowed.contains(root))
+                    .filter(|project| self.allowed.contains(project))
             })
             .collect();
         // A server runs only while one of its files is open, to give the memory back.
-        self.running
-            .retain(|running| roots.iter().flatten().any(|root| *root == running.root));
-        for root in roots.iter().flatten() {
-            if !self.running.iter().any(|running| running.root == *root) {
-                let server = Server::start(root.clone(), self.wake.clone());
-                self.running.push(Running::new(root.clone(), server));
+        self.running.retain(|running| {
+            let wanted = |project: &Project| *project == running.project;
+            projects.iter().flatten().any(wanted)
+        });
+        for project in projects.iter().flatten() {
+            if self.running(project).is_none() {
+                let wake = self.wake.clone();
+                let server = Server::start(project.tool, project.folder.clone(), wake);
+                self.running.push(Running::new(project.clone(), server));
             }
         }
 
         let mut again: Option<Duration> = None;
         for running in &mut self.running {
-            running.listen();
+            running.listen(&mut self.answers);
             let mut still_open = HashSet::new();
-            for (tab, root) in tabs.iter_mut().zip(&roots) {
-                if root.as_ref() != Some(&running.root) {
+            for (tab, project) in tabs.iter_mut().zip(&projects) {
+                if project.as_ref() != Some(&running.project) {
                     continue;
                 }
                 let wait = running.keep_up(&mut tab.document, &mut still_open);
@@ -241,8 +405,8 @@ impl CodeHelp {
             }
             running.close_all_but(&still_open);
         }
-        for (tab, root) in tabs.iter_mut().zip(&roots) {
-            if root.is_none() {
+        for (tab, project) in tabs.iter_mut().zip(&projects) {
+            if project.is_none() {
                 tab.document.problems.clear();
             }
         }
@@ -251,20 +415,57 @@ impl CodeHelp {
 }
 
 impl Running {
-    fn new(root: PathBuf, server: Server) -> Self {
+    fn new(project: Project, server: Server) -> Self {
         Self {
-            root,
+            project,
             server,
             state: State::Loading,
             open: HashMap::new(),
             reports: HashMap::new(),
             next_report: 1,
+            units: Units::default(),
+            triggers: Vec::new(),
+            introduced: false,
+            asked: HashMap::new(),
+            wants_asking: false,
+            edits: 0,
+            checks: HashMap::new(),
         }
     }
 
-    fn listen(&mut self) {
+    fn listen(&mut self, answers: &mut Vec<Answer>) {
         while let Some(incoming) = self.server.receive() {
             match incoming {
+                Incoming::Ready {
+                    units,
+                    triggers,
+                    wants_asking,
+                } => {
+                    self.units = units;
+                    self.wants_asking = wants_asking;
+                    self.triggers = triggers;
+                    self.introduced = true;
+                    if !self.project.tool.reports_progress {
+                        self.state = State::Ready;
+                    }
+                }
+                Incoming::Answer { id, value } => {
+                    if let Some(ticket) = self.asked.remove(&id) {
+                        answers.push(Answer {
+                            ticket,
+                            value,
+                            units: self.units,
+                            project: self.project.clone(),
+                        });
+                    } else if let Some((key, version)) = self.checks.remove(&id)
+                        && let Some(value) = value
+                        && let Some(file) = self.open.get(&key)
+                        && file.version == version
+                        && let Some(path) = from_uri(&file.uri)
+                    {
+                        self.report(path, &value["items"]);
+                    }
+                }
                 Incoming::Stopped(reason) => {
                     // The first reason is the real one. Later ones only follow from it.
                     if !matches!(self.state, State::Failed(_)) {
@@ -278,7 +479,11 @@ impl Running {
                 }
                 Incoming::Notice { method, params } => match method.as_str() {
                     "experimental/serverStatus" => self.status_changed(&params),
-                    "textDocument/publishDiagnostics" => self.report(&params),
+                    "textDocument/publishDiagnostics" => {
+                        if let Some(path) = params["uri"].as_str().and_then(from_uri) {
+                            self.report(path, &params["diagnostics"]);
+                        }
+                    }
                     _ => {}
                 },
             }
@@ -296,12 +501,13 @@ impl Running {
         };
     }
 
-    fn report(&mut self, params: &Value) {
-        let Some(path) = params["uri"].as_str().and_then(from_uri) else {
-            return;
-        };
-        let list = params["diagnostics"].as_array();
-        let all: Vec<Problem> = list.into_iter().flatten().filter_map(problem).collect();
+    fn report(&mut self, path: PathBuf, list: &Value) {
+        let all: Vec<Problem> = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|report| problem(report, self.units))
+            .collect();
         // The check while typing and the check after saving often find the same mistake.
         // Keep the first kind, which goes away as soon as it is fixed.
         let live: HashSet<(Place, bool)> = all
@@ -323,52 +529,87 @@ impl Running {
         self.reports.insert(key(&report.path), report);
     }
 
-    /// Sends what changed in one open file, and shows the newest report on it.
+    /// Keeps one open file in step, and shows the newest report on it.
     fn keep_up(&mut self, document: &mut Document, open: &mut HashSet<String>) -> Option<Duration> {
-        let path = document.path.clone()?;
-        let key = key(&path);
-        if document.len() > LARGEST_FILE || !open.insert(key.clone()) {
+        let key = key(document.path.as_deref()?);
+        if !open.insert(key.clone()) {
             return None;
         }
-        let now = Instant::now();
-        let file = self.open.entry(key.clone()).or_insert_with(|| {
-            let uri = to_uri(&path);
-            let text = json!({ "textDocument": {
-                "uri": uri, "languageId": "rust", "version": 1, "text": document.text(),
-            }});
-            self.server.notify("textDocument/didOpen", text);
-            OpenFile {
-                uri,
-                version: 1,
-                sent: document.revision,
-                seen: (document.revision, now),
-                shown: 0,
-            }
-        });
-        if file.seen.0 != document.revision {
-            file.seen = (document.revision, now);
+        let wait = self.send_text(document, false);
+        if wait.is_some() {
+            return wait;
         }
-        if file.sent != document.revision {
-            let waited = now.duration_since(file.seen.1);
-            if waited < PAUSE {
-                return Some(PAUSE - waited);
-            }
-            file.version += 1;
-            file.sent = document.revision;
-            let text = json!({
-                "textDocument": { "uri": file.uri, "version": file.version },
-                "contentChanges": [{ "text": document.text() }],
-            });
-            self.server.notify("textDocument/didChange", text);
-        }
+        self.check(&key);
         // Places in a report only make sense for the text the server has seen, which is
         // why this comes after sending.
+        let file = self.open.get_mut(&key)?;
         if let Some(report) = self.reports.get(&key)
             && (report.number != file.shown || document.problems_outdated)
         {
             file.shown = report.number;
             document.show_problems(&report.problems);
         }
+        None
+    }
+
+    /// Asks for the problems in a file, if anything changed since the last time.
+    fn check(&mut self, key: &str) {
+        let busy = self.checks.values().any(|(file, _)| file == key);
+        if !self.wants_asking || busy {
+            return;
+        }
+        if let Some(file) = self.open.get_mut(key)
+            && file.checked != Some(self.edits)
+        {
+            file.checked = Some(self.edits);
+            let about = json!({ "textDocument": { "uri": file.uri } });
+            let id = self.server.ask("textDocument/diagnostic", about);
+            self.checks.insert(id, (key.to_string(), file.version));
+        }
+    }
+
+    /// Sends new text once typing pauses, or `now`. Returns how long to wait for a pause.
+    fn send_text(&mut self, document: &Document, now: bool) -> Option<Duration> {
+        let path = document.path.as_deref()?;
+        if document.len() > LARGEST_FILE {
+            return None;
+        }
+        let time = Instant::now();
+        let file = self.open.entry(key(path)).or_insert_with(|| {
+            let uri = to_uri(path);
+            let kind = self.project.tool.file_kind(path).unwrap_or("plaintext");
+            let text = json!({ "textDocument": {
+                "uri": uri, "languageId": kind, "version": 1, "text": document.text(),
+            }});
+            self.server.notify("textDocument/didOpen", text);
+            self.edits += 1;
+            OpenFile {
+                uri,
+                version: 1,
+                sent: document.revision,
+                seen: (document.revision, time),
+                shown: 0,
+                checked: None,
+            }
+        });
+        if file.sent == document.revision {
+            return None;
+        }
+        if file.seen.0 != document.revision {
+            file.seen = (document.revision, time);
+        }
+        let waited = time.duration_since(file.seen.1);
+        if waited < PAUSE && !now {
+            return Some(PAUSE - waited);
+        }
+        file.version += 1;
+        file.sent = document.revision;
+        let text = json!({
+            "textDocument": { "uri": file.uri, "version": file.version },
+            "contentChanges": [{ "text": document.text() }],
+        });
+        self.server.notify("textDocument/didChange", text);
+        self.edits += 1;
         None
     }
 
@@ -379,30 +620,61 @@ impl Running {
             if !keep {
                 let about = json!({ "textDocument": { "uri": file.uri } });
                 server.notify("textDocument/didClose", about);
+                if self.wants_asking {
+                    // Nobody will say when these are fixed.
+                    self.reports.remove(key);
+                }
             }
             keep
         });
     }
 }
 
-fn problem(report: &Value) -> Option<Problem> {
+fn is_library(file: &Path) -> bool {
+    file.iter()
+        .any(|part| LIBRARIES.iter().any(|name| part == *name))
+}
+
+/// Reads a stretch of text from a server's message.
+pub fn place(range: &Value, units: Units) -> Option<Place> {
+    let number = |end: &str, part: &str| {
+        let number = range[end][part].as_u64()?;
+        usize::try_from(number).ok()
+    };
+    Some(Place {
+        line: number("start", "line")?,
+        column: number("start", "character")?,
+        end_line: number("end", "line")?,
+        end_column: number("end", "character")?,
+        units,
+    })
+}
+
+/// Reads the places in an answer to `Definition` or `Uses`: one, a list, or nothing.
+pub fn places(answer: &Answer) -> Vec<(PathBuf, Place)> {
+    let one = answer.value.iter().filter(|value| value.is_object());
+    let many = answer.value.iter().filter_map(Value::as_array).flatten();
+    let mut found: Vec<(PathBuf, Place)> = one
+        .chain(many)
+        .filter_map(|value| {
+            let path = from_uri(value["uri"].as_str()?)?;
+            Some((path, place(&value["range"], answer.units)?))
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn problem(report: &Value, units: Units) -> Option<Problem> {
     // 1 is an error and 2 a warning. The rest are only hints.
     let severity = report["severity"].as_u64().unwrap_or(1);
     if severity > 2 {
         return None;
     }
-    let number = |end: &str, part: &str| {
-        let number = report["range"][end][part].as_u64()?;
-        usize::try_from(number).ok()
-    };
     Some(Problem {
         range: 0..0,
-        place: Place {
-            line: number("start", "line")?,
-            column: number("start", "character")?,
-            end_line: number("end", "line")?,
-            end_column: number("end", "character")?,
-        },
+        place: place(&report["range"], units)?,
         error: severity == 1,
         message: report["message"].as_str()?.trim().to_string(),
         from_save: matches!(report["source"].as_str(), Some("rustc" | "clippy")),

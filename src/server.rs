@@ -3,10 +3,9 @@
 //! background threads, so typing never waits for it.
 
 use std::{
-    env, fs,
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
@@ -14,14 +13,32 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::workspace::Wake;
+use crate::{
+    document::Units,
+    tools::{Tool, quiet},
+    workspace::Wake,
+};
 
 const START_LIMIT: Duration = Duration::from_secs(60);
 const STOP_LIMIT: Duration = Duration::from_secs(3);
 const INITIALIZE: u64 = 0;
 const SHUTDOWN: u64 = 1;
+const FIRST_REQUEST: u64 = 2;
 
 pub enum Incoming {
+    Ready {
+        /// How it counts columns.
+        units: Units,
+        /// Characters after which it has suggestions, such as a dot.
+        triggers: Vec<String>,
+        /// It reports problems only when asked, instead of by itself.
+        wants_asking: bool,
+    },
+    /// The reply to `Server::ask`. `None` if it couldn't answer.
+    Answer {
+        id: u64,
+        value: Option<Value>,
+    },
     Notice {
         method: String,
         params: Value,
@@ -39,26 +56,40 @@ enum Outgoing {
 pub struct Server {
     outbox: Sender<Outgoing>,
     inbox: Receiver<Incoming>,
+    next_id: u64,
 }
 
 impl Server {
     /// Returns at once. Messages sent before the server is ready are kept for it.
-    pub fn start(root: PathBuf, wake: Wake) -> Self {
+    pub fn start(tool: &'static Tool, root: PathBuf, wake: Wake) -> Self {
         let (outbox, outgoing) = mpsc::channel();
         let (events, inbox) = mpsc::channel();
         let replies = outbox.clone();
         thread::spawn(move || {
-            if let Err(reason) = run(&root, &outgoing, replies, &events, &wake) {
+            if let Err(reason) = run(tool, &root, &outgoing, replies, &events, &wake) {
                 let _ = events.send(Incoming::Stopped(reason));
                 wake();
             }
         });
-        Self { outbox, inbox }
+        Self {
+            outbox,
+            inbox,
+            next_id: FIRST_REQUEST,
+        }
     }
 
     pub fn notify(&self, method: &str, params: Value) {
         let message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
         let _ = self.outbox.send(Outgoing::Message(message));
+    }
+
+    /// Sends a question. The answer arrives later, with the same number.
+    pub fn ask(&mut self, method: &str, params: Value) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let _ = self.outbox.send(Outgoing::Message(message));
+        id
     }
 
     pub fn receive(&self) -> Option<Incoming> {
@@ -74,37 +105,46 @@ impl Drop for Server {
 
 /// Starts the program and sends it messages until told to stop.
 fn run(
+    tool: &'static Tool,
     root: &Path,
     outgoing: &Receiver<Outgoing>,
     replies: Sender<Outgoing>,
     events: &Sender<Incoming>,
     wake: &Wake,
 ) -> Result<(), String> {
-    let program = find_rust_analyzer().ok_or(
-        "rust-analyzer isn't installed. To add it, run: rustup component add rust-analyzer",
-    )?;
+    let name = tool.program;
+    let missing = || format!("{name} isn't installed. To add it, run:\n{}", tool.install);
+    let program = tool.find().ok_or_else(missing)?;
     let mut child = quiet(&program)
+        .args(tool.arguments)
         .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| format!("Can't start rust-analyzer: {error}"))?;
+        .map_err(|error| format!("Can't start {name}: {error}"))?;
     let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
-        return Err("Can't talk to rust-analyzer".into());
+        return Err(format!("Can't talk to {name}"));
     };
 
     let (ready, started) = mpsc::channel();
     {
         let (events, wake) = (events.clone(), wake.clone());
         thread::spawn(move || {
-            let reason = listen(BufReader::new(output), &replies, &ready, &events, &wake);
+            let reason = listen(
+                tool,
+                BufReader::new(output),
+                &replies,
+                &ready,
+                &events,
+                &wake,
+            );
             let _ = events.send(Incoming::Stopped(reason));
             wake();
         });
     }
 
-    if let Err(reason) = talk(root, &mut input, &started, outgoing) {
+    if let Err(reason) = talk(tool, root, &mut input, &started, outgoing) {
         // Say why before closing, which would report only that it stopped.
         let _ = events.send(Incoming::Stopped(reason));
         wake();
@@ -114,16 +154,18 @@ fn run(
 }
 
 fn talk(
+    tool: &Tool,
     root: &Path,
     input: &mut ChildStdin,
     started: &Receiver<Result<(), String>>,
     outgoing: &Receiver<Outgoing>,
 ) -> Result<(), String> {
-    let lost = |error: io::Error| format!("Lost contact with rust-analyzer: {error}");
-    write_message(input, &initialize(root)).map_err(lost)?;
+    let name = tool.program;
+    let lost = |error: io::Error| format!("Lost contact with {name}: {error}");
+    write_message(input, &initialize(tool, root)).map_err(lost)?;
     started
         .recv_timeout(START_LIMIT)
-        .map_err(|_| "rust-analyzer didn't start".to_string())??;
+        .map_err(|_| format!("{name} didn't start"))??;
     let initialized = json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} });
     write_message(input, &initialized).map_err(lost)?;
     while let Ok(Outgoing::Message(message)) = outgoing.recv() {
@@ -149,7 +191,7 @@ fn finish(mut child: Child, mut input: ChildStdin) {
     let _ = child.wait();
 }
 
-fn initialize(root: &Path) -> Value {
+fn initialize(tool: &Tool, root: &Path) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": INITIALIZE,
@@ -158,44 +200,55 @@ fn initialize(root: &Path) -> Value {
             "processId": std::process::id(),
             "clientInfo": { "name": "Raiju" },
             "rootUri": to_uri(root),
+            "workspaceFolders": [{ "uri": to_uri(root), "name": "project" }],
             "capabilities": {
-                // Columns counted in characters, the same way `Document` counts them.
+                // Columns counted in characters are best, the same way `Document` counts.
                 "general": { "positionEncodings": ["utf-32", "utf-16"] },
                 "textDocument": {
                     "synchronization": { "didSave": true },
                     "publishDiagnostics": {},
+                    "hover": { "contentFormat": ["markdown", "plaintext"] },
+                    "completion": { "completionItem": {
+                        "labelDetailsSupport": true,
+                        // Lets it work out which `use` lines to add only once asked.
+                        "resolveSupport": {
+                            "properties": ["detail", "documentation", "additionalTextEdits"],
+                        },
+                    }},
                 },
                 "experimental": { "serverStatusNotification": true },
             },
-            "initializationOptions": {
-                // Its own build folder, so it never makes `cargo run` wait.
-                "cargo": { "targetDir": true },
-                // Reading everything ahead of time costs memory that errors don't need.
-                "cachePriming": { "enable": false },
-            },
+            "initializationOptions": tool.options(),
         },
     })
 }
 
 /// Reads messages until the server goes away. Returns why it did.
 fn listen(
+    tool: &Tool,
     mut output: impl BufRead,
     replies: &Sender<Outgoing>,
     ready: &Sender<Result<(), String>>,
     events: &Sender<Incoming>,
     wake: &Wake,
 ) -> String {
+    let name = tool.program;
+    let mut introduced = false;
     loop {
         let mut message = match read_message(&mut output) {
             Ok(Some(message)) => message,
-            Ok(None) => return "rust-analyzer stopped".into(),
-            Err(error) => return format!("Lost contact with rust-analyzer: {error}"),
+            // Often an old version, which doesn't know how to do this yet.
+            Ok(None) if !introduced => {
+                return format!("{name} didn't start. To update it, run:\n{}", tool.install);
+            }
+            Ok(None) => return format!("{name} stopped"),
+            Err(error) => return format!("Lost contact with {name}: {error}"),
         };
         let params = message["params"].take();
         match (message.get("id"), message["method"].as_str()) {
             // It asks for things too, and may wait for the answer.
             (Some(id), Some(method)) => {
-                let _ = replies.send(Outgoing::Message(reply(id, method)));
+                let _ = replies.send(Outgoing::Message(reply(id, method, &params)));
             }
             (None, Some(method)) => {
                 let method = method.to_string();
@@ -206,24 +259,52 @@ fn listen(
                 wake();
             }
             (Some(id), None) if *id == json!(INITIALIZE) => {
-                let encoding = &message["result"]["capabilities"]["positionEncoding"];
-                let _ = ready.send(if let Some(error) = message["error"]["message"].as_str() {
-                    Err(format!("rust-analyzer can't start: {error}"))
-                } else if encoding != "utf-32" {
-                    Err("This rust-analyzer is too old. Update it with: rustup update".into())
-                } else {
-                    Ok(())
+                if let Some(error) = message["error"]["message"].as_str() {
+                    let _ = ready.send(Err(format!("{name} can't start: {error}")));
+                    continue;
+                }
+                let able = &message["result"]["capabilities"];
+                let units = match able["positionEncoding"].as_str() {
+                    Some("utf-32") => Units::Characters,
+                    _ => Units::Utf16,
+                };
+                let triggers = able["completionProvider"]["triggerCharacters"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|name| name.as_str().map(str::to_string))
+                    .collect();
+                introduced = true;
+                let _ = ready.send(Ok(()));
+                let _ = events.send(Incoming::Ready {
+                    units,
+                    triggers,
+                    wants_asking: able["diagnosticProvider"].is_object(),
                 });
+                wake();
+            }
+            (Some(id), None) => {
+                let value = message.get("result").cloned();
+                if let Some(id) = id.as_u64() {
+                    let _ = events.send(Incoming::Answer { id, value });
+                    wake();
+                }
             }
             _ => {}
         }
     }
 }
 
-fn reply(id: &Value, method: &str) -> Value {
+fn reply(id: &Value, method: &str, params: &Value) -> Value {
     match method {
+        "workspace/configuration" => {
+            // One answer for each setting it asks about: there is no preference.
+            let count = params["items"].as_array().map_or(0, Vec::len);
+            json!({ "jsonrpc": "2.0", "id": id, "result": vec![Value::Null; count] })
+        }
         "client/registerCapability"
         | "client/unregisterCapability"
+        | "window/showMessageRequest"
         | "window/workDoneProgress/create" => json!({ "jsonrpc": "2.0", "id": id, "result": null }),
         _ => json!({
             "jsonrpc": "2.0",
@@ -321,55 +402,6 @@ pub fn from_uri(uri: &str) -> Option<PathBuf> {
     Some(path.replace('/', "\\").into())
 }
 
-// ---- Finding the program ----
-
-/// Looks for an installed one first, then for the copy inside VS Code's Rust extension.
-pub fn find_rust_analyzer() -> Option<PathBuf> {
-    let name = format!("rust-analyzer{}", env::consts::EXE_SUFFIX);
-    let home = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"));
-    let extensions = home.map(|home| PathBuf::from(home).join(".vscode/extensions"));
-    let mut bundled: Vec<_> = extensions
-        .and_then(|folder| fs::read_dir(folder).ok())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name();
-            name.to_string_lossy()
-                .starts_with("rust-lang.rust-analyzer-")
-        })
-        .map(|entry| entry.path().join("server").join(&name))
-        .filter_map(|path| Some((fs::metadata(&path).ok()?.modified().ok()?, path)))
-        .collect();
-    bundled.sort();
-    let newest_first = bundled.into_iter().rev().map(|(_, path)| path);
-    // Rustup leaves a stand-in that only prints an error, so check that it really runs.
-    std::iter::once(PathBuf::from(&name))
-        .chain(newest_first)
-        .find(|program| {
-            quiet(program)
-                .arg("--version")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        })
-}
-
-/// A command that doesn't flash a console window on Windows.
-fn quiet(program: &Path) -> Command {
-    #[allow(unused_mut)]
-    let mut command = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command
-}
-
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -384,7 +416,12 @@ pub mod tests {
         pub fn new() -> (Server, Self) {
             let (outbox, sent) = mpsc::channel();
             let (say, inbox) = mpsc::channel();
-            (Server { outbox, inbox }, Self { sent, say })
+            let server = Server {
+                outbox,
+                inbox,
+                next_id: FIRST_REQUEST,
+            };
+            (server, Self { sent, say })
         }
 
         /// What Raiju has sent since the last call.
@@ -435,7 +472,14 @@ pub mod tests {
         let (ready, _started) = mpsc::channel();
         let (events, _inbox) = mpsc::channel();
         let wake: Wake = std::sync::Arc::new(|| {});
-        listen(wire.as_slice(), &replies, &ready, &events, &wake);
+        listen(
+            &crate::tools::TOOLS[0],
+            wire.as_slice(),
+            &replies,
+            &ready,
+            &events,
+            &wake,
+        );
         drop(replies);
         let answers: Vec<Value> = sent
             .iter()

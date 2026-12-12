@@ -12,6 +12,8 @@ use eframe::egui::{
 
 use crate::{
     document::{Document, Motion, Selection, TAB_WIDTH, cell_width},
+    git::{Change, Changes},
+    hover::Piece,
     syntax::{Highlighter, Token, language_for},
     theme::Theme,
 };
@@ -31,6 +33,14 @@ pub struct Tab {
     /// Set after an edit or a jump, to bring the cursor back into view.
     reveal: Option<Reveal>,
     dragging_bar: bool,
+    /// Lines that differ from the last commit.
+    pub changes: Changes,
+    /// The last letter typed, until the app has looked at it.
+    pub typed: Option<char>,
+    /// The character under the pointer.
+    pub pointed: Option<usize>,
+    /// Where the main cursor is on screen.
+    pub caret: Option<Rect>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -48,6 +58,10 @@ impl Tab {
             scroll_x: 0.0,
             reveal: Some(Reveal::Nearest),
             dragging_bar: false,
+            changes: Changes::default(),
+            typed: None,
+            pointed: None,
+            caret: None,
         }
     }
 
@@ -94,7 +108,14 @@ impl Metrics {
     }
 }
 
-pub fn show(ui: &mut Ui, tab: &mut Tab, matches: &Matches, theme: &Theme, size: f32) -> Response {
+pub fn show(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    matches: &Matches,
+    about: &[Piece],
+    theme: &Theme,
+    size: f32,
+) -> Response {
     let area = ui.available_rect_before_wrap();
     let response = ui.interact(area, editor_id(), Sense::click_and_drag());
     let font = FontId::monospace(size);
@@ -140,7 +161,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, matches: &Matches, theme: &Theme, size: 
     if !tab.highlighter.read_to(&tab.document, last, SCAN_BUDGET) {
         ui.ctx().request_repaint();
     }
-    let problems = paint(
+    let (problems, caret) = paint(
         ui,
         tab,
         matches,
@@ -153,9 +174,14 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, matches: &Matches, theme: &Theme, size: 
         let under = |(place, _): &&(Rect, usize)| place.contains(pointer);
         problems.iter().find(under)
     });
-    if let Some((_, index)) = pointed {
-        explain(&response, &tab.document, *index, theme);
+    let problem = pointed.map(|(_, index)| *index);
+    if problem.is_some() || !about.is_empty() {
+        explain(&response, &tab.document, problem, about, theme);
     }
+    tab.caret = caret;
+    tab.pointed = response
+        .hover_pos()
+        .and_then(|pointer| character_at(ui, tab, &metrics, pointer));
     response
 }
 
@@ -170,6 +196,7 @@ fn keyboard(ui: &mut Ui, tab: &mut Tab, rows: usize) {
                 for c in text.chars() {
                     document.type_char(c);
                 }
+                tab.typed = text.chars().last();
                 true
             }
             Event::Ime(ImeEvent::Commit(text)) => {
@@ -468,22 +495,57 @@ fn position_at(ui: &Ui, tab: &Tab, metrics: &Metrics, pointer: Pos2) -> usize {
     tab.document.offset(line, column)
 }
 
+/// The character under the pointer, or `None` past the end of a line.
+fn character_at(ui: &Ui, tab: &Tab, metrics: &Metrics, pointer: Pos2) -> Option<usize> {
+    if !metrics.text.contains(pointer) {
+        return None;
+    }
+    let row = f64::from((pointer.y - metrics.area.top()) / metrics.row) + tab.scroll;
+    let line = row as usize;
+    if line >= tab.document.line_count() {
+        return None;
+    }
+    let x = pointer.x - metrics.text.left() + tab.scroll_x;
+    let drawn = layout(ui, tab, metrics, line, None);
+    let length = tab.document.line_len(line);
+    let nearest = drawn.column(x.max(0.0));
+    // That is the closest gap between letters. Step back to the letter itself.
+    let column = nearest - usize::from(nearest > 0 && drawn.x(nearest) > x);
+    (column < length && x < drawn.x(length)).then(|| tab.document.line_start(line) + column)
+}
+
 // ---- Painting ----
 
-/// Shows the message of the problem under the pointer, and any others at the same place.
-fn explain(response: &Response, document: &Document, index: usize, theme: &Theme) {
-    let pointed = &document.problems[index].range;
+/// Shows the problems under the pointer, and what is known about the name there.
+fn explain(
+    response: &Response,
+    document: &Document,
+    problem: Option<usize>,
+    about: &[Piece],
+    theme: &Theme,
+) {
     egui::Tooltip::for_enabled(response)
         .at_pointer()
         .show(|ui| {
             ui.set_max_width(560.0);
-            let overlaps = |range: &Range<usize>| {
-                range.start <= pointed.end.max(pointed.start) && pointed.start <= range.end
-            };
-            let here = document.problems.iter().filter(|p| overlaps(&p.range));
-            for problem in here.take(4) {
-                let color = problem_color(problem.error, theme);
-                ui.label(egui::RichText::new(&problem.message).color(color));
+            if let Some(index) = problem {
+                let pointed = &document.problems[index].range;
+                let overlaps =
+                    |range: &Range<usize>| range.start <= pointed.end && pointed.start <= range.end;
+                let here = document.problems.iter().filter(|p| overlaps(&p.range));
+                for problem in here.take(4) {
+                    let color = problem_color(problem.error, theme);
+                    ui.label(egui::RichText::new(&problem.message).color(color));
+                }
+            }
+            for (index, piece) in about.iter().enumerate() {
+                if index > 0 || problem.is_some() {
+                    ui.separator();
+                }
+                match piece {
+                    Piece::Code(text) => ui.label(egui::RichText::new(text).monospace()),
+                    Piece::Words(text) => ui.label(egui::RichText::new(text).color(theme.dim)),
+                };
             }
         });
 }
@@ -504,7 +566,8 @@ fn wave(painter: &egui::Painter, place: Rect, color: Color32) {
     painter.line(points.collect(), Stroke::new(1.2, color));
 }
 
-/// Returns where problems were drawn, with their positions in the document's list.
+/// Returns where problems were drawn, with their positions in the document's list, and
+/// where the main cursor was drawn.
 fn paint(
     ui: &mut Ui,
     tab: &Tab,
@@ -513,7 +576,7 @@ fn paint(
     metrics: &Metrics,
     lines: Range<usize>,
     response: &Response,
-) -> Vec<(Rect, usize)> {
+) -> (Vec<(Rect, usize)>, Option<Rect>) {
     let document = &tab.document;
     let painter = ui.painter_at(metrics.area);
     painter.rect_filled(metrics.area, 0.0, theme.editor);
@@ -534,6 +597,7 @@ fn paint(
         .partition_point(|range| range.end <= window.start);
     let mut guide_depth = 0;
     let mut problems = Vec::new();
+    let mut main_caret = None;
     // Warnings first, so errors are drawn over them.
     let mut near: Vec<usize> = (0..document.problems.len())
         .filter(|index| {
@@ -543,6 +607,9 @@ fn paint(
         .collect();
     near.sort_by_key(|index| document.problems[*index].error);
 
+    // Between the line numbers and the text.
+    let marks_left = metrics.text.left() - 1.4 * metrics.letter;
+    let shown = lines.clone();
     for line in lines {
         let y = top(line);
         let start = document.line_start(line);
@@ -648,6 +715,9 @@ fn paint(
                 Rect::from_min_size(egui::pos2(x - 1.0, y + 1.0), vec2(2.0, metrics.row - 2.0));
             let color = if focused { theme.accent } else { theme.faint };
             inside.rect_filled(caret, 0.0, color);
+            if selection.head == primary.head && text_clip.intersects(caret) {
+                main_caret = Some(caret);
+            }
             if focused && selection.head == primary.head {
                 ui.output_mut(|output| {
                     output.ime = Some(egui::output::IMEOutput {
@@ -676,10 +746,36 @@ fn paint(
             number_color,
         );
     }
+    for (range, change) in &tab.changes.marks {
+        if range.start > shown.end || range.end < shown.start {
+            continue;
+        }
+        if *change == Change::Deleted {
+            // A small arrow pointing at the gap.
+            let y = top(range.start).max(metrics.area.top() + 1.0);
+            let points = [(0.0, -4.5), (6.0, 0.0), (0.0, 4.5)]
+                .map(|(x, down)| egui::pos2(marks_left + x, y + down));
+            let arrow = egui::Shape::convex_polygon(points.into(), theme.error, Stroke::NONE);
+            painter.add(arrow);
+            continue;
+        }
+        let from = top(range.start.max(shown.start));
+        let to = top(range.end.min(shown.end));
+        let bar = Rect::from_min_max(
+            egui::pos2(marks_left, from),
+            egui::pos2(marks_left + 3.0, to),
+        );
+        let color = if *change == Change::Added {
+            theme.added
+        } else {
+            theme.changed
+        };
+        painter.rect_filled(bar, 0.0, color);
+    }
     scrollbar(tab, matches, theme, metrics, &painter, response);
     // Errors were drawn last, so look at them first.
     problems.reverse();
-    problems
+    (problems, main_caret)
 }
 
 fn scrollbar(

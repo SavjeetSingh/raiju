@@ -3,11 +3,11 @@ use std::{fs, sync::Arc, thread::sleep};
 use super::*;
 use crate::server::tests::Fake;
 
-struct Project {
+struct Files {
     root: PathBuf,
 }
 
-impl Project {
+impl Files {
     fn new(name: &str, files: &[(&str, &str)]) -> Self {
         let root = std::env::temp_dir().join(format!("raiju-help-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -19,12 +19,19 @@ impl Project {
         Self { root }
     }
 
+    fn rust(&self) -> Project {
+        Project {
+            tool: &TOOLS[0],
+            folder: self.root.clone(),
+        }
+    }
+
     fn tab(&self, file: &str) -> Tab {
         Tab::new(Document::open(&self.root.join(file)).unwrap())
     }
 }
 
-impl Drop for Project {
+impl Drop for Files {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
@@ -35,11 +42,11 @@ fn quiet_wake() -> Wake {
 }
 
 /// Code help talking to a pretend server.
-fn pretend(project: &Project) -> (CodeHelp, Fake) {
+fn pretend(project: &Files) -> (CodeHelp, Fake) {
     let (server, fake) = Fake::new();
-    let mut help = CodeHelp::new(vec![project.root.clone()], quiet_wake());
-    help.running
-        .push(Running::new(project.root.clone(), server));
+    let mut help = CodeHelp::new(Vec::new(), quiet_wake());
+    help.turn_on(project.rust());
+    help.running.push(Running::new(project.rust(), server));
     (help, fake)
 }
 
@@ -77,7 +84,7 @@ const TOML: (&str, &str) = ("Cargo.toml", "");
 
 #[test]
 fn finds_the_project_of_a_file() {
-    let project = Project::new(
+    let project = Files::new(
         "find",
         &[
             TOML,
@@ -90,30 +97,57 @@ fn finds_the_project_of_a_file() {
     let root = project.root.as_path();
     let mut help = CodeHelp::new(Vec::new(), quiet_wake());
     let part = root.join("part/src/lib.rs");
-    assert_eq!(help.project(Some(&part), Some(root)).as_deref(), Some(root));
-    help.forget_projects();
-    let alone = help.project(Some(&part), None);
-    assert_eq!(alone, Some(root.join("part")), "without a folder open");
-    assert_eq!(
-        help.project(Some(&root.join("notes.txt")), Some(root)),
-        None
-    );
-    assert_eq!(help.project(None, Some(root)), None);
+    assert!(help.project(Some(&part), Some(root)) == Some(project.rust()));
+    help.files_changed();
+    let alone = help.project(Some(&part), None).unwrap();
+    assert_eq!(alone.folder, root.join("part"), "without a folder open");
+    let notes = root.join("notes.txt");
+    assert!(help.project(Some(&notes), Some(root)).is_none());
+    assert!(help.project(None, Some(root)).is_none());
+
+    // Python needs no special file. Go does.
+    let python = help.project(Some(&root.join("a.py")), Some(root)).unwrap();
+    assert_eq!((python.tool.language, &*python.folder), ("Python", root));
+    assert!(help.project(Some(&root.join("a.go")), Some(root)).is_none());
+
+    // A library file uses the server it was reached from, and otherwise none.
+    let library = root.join("node_modules/x/index.d.ts");
+    assert!(help.project(Some(&library), Some(root)).is_none());
+    let from = help.project(Some(&root.join("a.ts")), Some(root)).unwrap();
+    help.visit(&library, &from);
+    assert!(help.project(Some(&library), Some(root)) == Some(from));
+}
+
+#[test]
+fn choices_are_saved_and_older_sessions_still_load() {
+    let old: Vec<SavedProject> = serde_json::from_str(r#"["C:/one"]"#).unwrap();
+    let mut help = CodeHelp::new(old, quiet_wake());
+    assert_eq!(help.allowed[0].tool.language, "Rust");
+    help.turn_on(Project {
+        tool: &TOOLS[2],
+        folder: "C:/two".into(),
+    });
+    let saved = serde_json::to_string(&help.to_save()).unwrap();
+    assert_eq!(saved, r#"[["Rust","C:/one"],["Python","C:/two"]]"#);
+    let again = CodeHelp::new(serde_json::from_str(&saved).unwrap(), quiet_wake());
+    assert!(again.allowed == help.allowed);
+    let unknown = serde_json::from_str(r#"[["Klingon","C:/x"]]"#).unwrap();
+    assert!(CodeHelp::new(unknown, quiet_wake()).allowed.is_empty());
 }
 
 #[test]
 fn stays_off_until_allowed() {
-    let project = Project::new("off", &[TOML, ("a.rs", "x")]);
+    let project = Files::new("off", &[TOML, ("a.rs", "x")]);
     let mut help = CodeHelp::new(Vec::new(), quiet_wake());
     let mut tabs = vec![project.tab("a.rs")];
     help.update(&mut tabs, Some(&project.root));
     assert!(help.running.is_empty());
-    assert_eq!(help.status(&project.root), Status::Off);
+    assert_eq!(help.status(&project.rust()), Status::Off);
 }
 
 #[test]
 fn sends_text_after_a_pause_and_closes_files() {
-    let project = Project::new("send", &[TOML, ("a.rs", "one"), ("b.rs", "two")]);
+    let project = Files::new("send", &[TOML, ("a.rs", "one"), ("b.rs", "two")]);
     let (mut help, fake) = pretend(&project);
     let folder = Some(project.root.as_path());
     let mut tabs = vec![project.tab("a.rs"), project.tab("b.rs")];
@@ -156,7 +190,7 @@ fn sends_text_after_a_pause_and_closes_files() {
 #[test]
 fn problems_follow_the_text() {
     let text = "fn a() {\n    é⚡ bad;\n}\n";
-    let project = Project::new("follow", &[TOML, ("a.rs", text)]);
+    let project = Files::new("follow", &[TOML, ("a.rs", text)]);
     let (mut help, fake) = pretend(&project);
     let folder = Some(project.root.as_path());
     let mut tabs = vec![project.tab("a.rs")];
@@ -205,7 +239,7 @@ fn problems_follow_the_text() {
 
 #[test]
 fn problems_return_after_reloading() {
-    let project = Project::new("reload", &[TOML, ("a.rs", "bad")]);
+    let project = Files::new("reload", &[TOML, ("a.rs", "bad")]);
     let (mut help, fake) = pretend(&project);
     let folder = Some(project.root.as_path());
     let mut tabs = vec![project.tab("a.rs")];
@@ -223,7 +257,7 @@ fn problems_return_after_reloading() {
 
 #[test]
 fn next_problem_visits_errors_in_every_file() {
-    let project = Project::new("next", &[TOML, ("a.rs", "one two"), ("b.rs", "x")]);
+    let project = Files::new("next", &[TOML, ("a.rs", "one two"), ("b.rs", "x")]);
     let (mut help, fake) = pretend(&project);
     let folder = Some(project.root.as_path());
     let (a, b) = (project.root.join("a.rs"), project.root.join("b.rs"));
@@ -245,10 +279,10 @@ fn next_problem_visits_errors_in_every_file() {
         errors: 2,
         warnings: 1,
     };
-    assert_eq!(help.status(&project.root), status);
+    assert_eq!(help.status(&project.rust()), status);
 
     let next = |help: &CodeHelp, tabs: &[Tab]| {
-        let (path, place) = help.next_problem(&project.root, &tabs[0].document)?;
+        let (path, place) = help.next_problem(&project.rust(), &tabs[0].document)?;
         let name = path.file_name()?.to_string_lossy().into_owned();
         Some((name, place.column))
     };
@@ -265,7 +299,7 @@ fn next_problem_visits_errors_in_every_file() {
 
 #[test]
 fn one_mistake_found_twice_counts_once() {
-    let project = Project::new("twice", &[TOML, ("a.rs", "one two")]);
+    let project = Files::new("twice", &[TOML, ("a.rs", "one two")]);
     let (mut help, fake) = pretend(&project);
     let folder = Some(project.root.as_path());
     let mut tabs = vec![project.tab("a.rs")];
@@ -287,7 +321,7 @@ fn one_mistake_found_twice_counts_once() {
 
 #[test]
 fn a_stopped_server_says_why_and_clears_up() {
-    let project = Project::new("stop", &[TOML, ("a.rs", "bad")]);
+    let project = Files::new("stop", &[TOML, ("a.rs", "bad")]);
     let (mut help, fake) = pretend(&project);
     let folder = Some(project.root.as_path());
     let mut tabs = vec![project.tab("a.rs")];
@@ -300,13 +334,147 @@ fn a_stopped_server_says_why_and_clears_up() {
     }
     help.update(&mut tabs, folder);
     let failed = Status::Failed("the reason".into());
-    assert_eq!(help.status(&project.root), failed);
+    assert_eq!(help.status(&project.rust()), failed);
     assert!(tabs[0].document.problems.is_empty());
     assert_eq!(help.running.len(), 1, "doesn't restart by itself");
 
-    help.turn_off(&project.root);
+    help.turn_off(&project.rust());
     help.update(&mut tabs, folder);
     assert!(help.running.is_empty());
+}
+
+#[test]
+fn questions_go_out_with_the_newest_text_and_answers_come_back() {
+    let project = Files::new("ask", &[TOML, ("a.rs", "\u{1f980} name")]);
+    let (mut help, fake) = pretend(&project);
+    let folder = Some(project.root.as_path());
+    let mut tabs = vec![project.tab("a.rs")];
+    help.update(&mut tabs, folder);
+    let rust = project.rust();
+    let asked = help.ask(&rust, &tabs[0].document, 2, Question::Definition);
+    assert!(asked.is_none(), "it isn't ready yet");
+
+    let ready = Incoming::Ready {
+        units: Units::Utf16,
+        triggers: vec![".".into(), " ".into()],
+        wants_asking: false,
+    };
+    fake.say.send(ready).unwrap();
+    say(
+        &fake,
+        "experimental/serverStatus",
+        json!({ "quiescent": true }),
+    );
+    help.update(&mut tabs, folder);
+    assert!(help.is_trigger(&rust, '.') && !help.is_trigger(&rust, ' '));
+    fake.heard();
+
+    tabs[0].document.type_char('x');
+    let ticket = help.ask(&rust, &tabs[0].document, 3, Question::Definition);
+    let heard = fake.heard();
+    assert_eq!(
+        heard[0]["params"]["contentChanges"][0]["text"],
+        "x\u{1f980} name"
+    );
+    assert_eq!(heard[1]["method"], "textDocument/definition");
+    assert_eq!(heard[1]["params"]["position"]["character"], 4, "in UTF-16");
+
+    let range = json!({
+        "start": { "line": 0, "character": 4 }, "end": { "line": 0, "character": 8 },
+    });
+    let place = json!({ "uri": to_uri(&project.root.join("a.rs")), "range": range });
+    let id = heard[1]["id"].as_u64().unwrap();
+    let value = Some(json!([place, place]));
+    fake.say.send(Incoming::Answer { id, value }).unwrap();
+    help.update(&mut tabs, folder);
+    let answers = help.take_answers();
+    assert_eq!(Some(answers[0].ticket), ticket);
+    let found = places(&answers[0]);
+    assert_eq!(found.len(), 1, "the same place twice counts once");
+    let range = tabs[0].document.range_of(&found[0].1);
+    assert_eq!(tabs[0].document.slice(range), "name");
+}
+
+#[test]
+fn some_servers_report_problems_only_when_asked() {
+    let project = Files::new("pull", &[TOML, ("a.rs", "one"), ("b.rs", "two")]);
+    let (mut help, fake) = pretend(&project);
+    let folder = Some(project.root.as_path());
+    let mut tabs = vec![project.tab("a.rs"), project.tab("b.rs")];
+    let ready = Incoming::Ready {
+        units: Units::Utf16,
+        triggers: Vec::new(),
+        wants_asking: true,
+    };
+    fake.say.send(ready).unwrap();
+    let asked = |fake: &Fake| -> Vec<(u64, String)> {
+        let heard = fake.heard();
+        heard
+            .iter()
+            .filter(|message| message["method"] == "textDocument/diagnostic")
+            .map(|message| {
+                let uri = message["params"]["textDocument"]["uri"].as_str().unwrap();
+                let name = uri.rsplit('/').next().unwrap();
+                (message["id"].as_u64().unwrap(), name.to_string())
+            })
+            .collect()
+    };
+    let answer = |id: u64, list: Value| {
+        let value = Some(json!({ "kind": "full", "items": list }));
+        fake.say.send(Incoming::Answer { id, value }).unwrap();
+    };
+    let wrong = json!([{ "message": "no", "range": {
+        "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 3 },
+    }}]);
+    // Opening the second file can change what is wrong in the first.
+    for _ in 0..3 {
+        help.update(&mut tabs, folder);
+        for (id, name) in asked(&fake) {
+            let list = if name == "a.rs" {
+                wrong.clone()
+            } else {
+                json!([])
+            };
+            answer(id, list);
+        }
+    }
+    help.update(&mut tabs, folder);
+    assert_eq!(underlined(&tabs[0]), ["one"]);
+    assert_eq!(asked(&fake), [], "nothing changed, so it doesn't ask again");
+    help.files_changed();
+    help.update(&mut tabs, folder);
+    let again = asked(&fake);
+    assert_eq!(again.len(), 2, "other files may have changed");
+    answer(again[0].0, wrong);
+    answer(again[1].0, json!([]));
+    help.update(&mut tabs, folder);
+
+    // A change in one file checks both again. An answer about older text is ignored.
+    tabs[1].document.type_char('x');
+    help.update(&mut tabs, folder);
+    sleep(PAUSE);
+    help.update(&mut tabs, folder);
+    help.update(&mut tabs, folder);
+    let again = asked(&fake);
+    assert_eq!(again.len(), 2, "{again:?}");
+    let first = again.iter().find(|(_, name)| name == "a.rs").unwrap().0;
+    tabs[0].document.type_char('y');
+    help.update(&mut tabs, folder);
+    sleep(PAUSE);
+    help.update(&mut tabs, folder);
+    answer(first, json!([]));
+    help.update(&mut tabs, folder);
+    assert_eq!(underlined(&tabs[0]), ["one"]);
+    assert_eq!(asked(&fake).len(), 1);
+
+    tabs.remove(0);
+    help.update(&mut tabs, folder);
+    assert!(
+        help.running[0]
+            .reports
+            .keys()
+            .all(|name| !name.ends_with("a.rs"))
+    );
 }
 
 /// Uses the real rust-analyzer, so it only runs where that is installed.
@@ -315,9 +483,10 @@ fn a_stopped_server_says_why_and_clears_up() {
 fn real_rust_analyzer_finds_and_clears_errors() {
     let toml = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
     let main = "fn main() {\n    let number: u32 = 5;\n    println!(\"{number}\");\n}\n";
-    let project = Project::new("real", &[("Cargo.toml", toml), ("src/main.rs", main)]);
+    let project = Files::new("real", &[("Cargo.toml", toml), ("src/main.rs", main)]);
     let folder = Some(project.root.as_path());
-    let mut help = CodeHelp::new(vec![project.root.clone()], quiet_wake());
+    let mut help = CodeHelp::new(Vec::new(), quiet_wake());
+    help.turn_on(project.rust());
     let mut tabs = vec![project.tab("src/main.rs")];
     let started = Instant::now();
     let wait = |what: &str,
@@ -331,7 +500,7 @@ fn real_rust_analyzer_finds_and_clears_errors() {
                 println!("{what}: {:?}", asked.elapsed());
                 return;
             }
-            let status = help.status(&project.root);
+            let status = help.status(&project.rust());
             assert!(
                 asked.elapsed() < Duration::from_secs(90),
                 "{what}: {status:?} {:?}",
@@ -344,7 +513,7 @@ fn real_rust_analyzer_finds_and_clears_errors() {
         errors: 0,
         warnings: 0,
     };
-    let is_clean = |help: &CodeHelp, _: &Tab| help.status(&project.root) == clean;
+    let is_clean = |help: &CodeHelp, _: &Tab| help.status(&project.rust()) == clean;
     wait("ready", &mut help, &mut tabs, &is_clean);
 
     // Broken while typing, without saving.

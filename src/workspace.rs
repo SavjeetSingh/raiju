@@ -16,6 +16,8 @@ use std::{
 use ignore::{WalkBuilder, WalkState};
 use regex::{Regex, RegexBuilder};
 
+use crate::document::{Document, Place};
+
 const MOST_FILES: usize = 200_000;
 const MOST_RESULTS: usize = 2_000;
 const LARGEST_SEARCHED_FILE: u64 = 10_000_000;
@@ -269,6 +271,46 @@ impl Search {
         }
     }
 
+    /// Lists places found some other way, reading each file for a preview. A file can
+    /// come with its text, for when that isn't saved yet.
+    pub fn listing(files: Vec<(PathBuf, Option<String>, Vec<Place>)>, wake: Wake) -> Self {
+        let (sender, results) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
+        thread::spawn(move || {
+            for (path, text, places) in files {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let Some(text) = text.or_else(|| fs::read_to_string(&path).ok()) else {
+                    continue;
+                };
+                let document = Document::from_text(&text);
+                let found = places.iter().map(|place| {
+                    let range = document.range_of(place);
+                    let (line, column) = document.position(range.start);
+                    Found {
+                        path: path.clone(),
+                        line,
+                        column,
+                        length: range.len(),
+                        preview: preview(&document.line(line).to_string(), column),
+                    }
+                });
+                let _ = sender.send(found.collect());
+                wake();
+            }
+            drop(sender);
+            wake();
+        });
+        Self {
+            results,
+            cancelled,
+            found: Vec::new(),
+            running: true,
+        }
+    }
+
     /// Collects results that have arrived since the last call.
     pub fn update(&mut self) {
         let before = self.found.len();
@@ -296,6 +338,15 @@ impl Drop for Search {
     }
 }
 
+/// Starts near the match, so long lines still show it.
+fn preview(line: &str, column: usize) -> String {
+    let skip = match column.saturating_sub(40) {
+        0 => line.chars().take_while(|c| c.is_whitespace()).count(),
+        skip => skip,
+    };
+    line.chars().skip(skip).take(200).collect()
+}
+
 fn search_file(path: &Path, pattern: &Regex) -> Vec<Found> {
     let Ok(bytes) = fs::read(path) else {
         return Vec::new();
@@ -317,19 +368,12 @@ fn search_file(path: &Path, pattern: &Regex) -> Vec<Found> {
         counted = hit.start();
         let whole = text[line_start..].lines().next().unwrap_or_default();
         let column = text[line_start..hit.start()].chars().count();
-        // Start the preview near the match, so long lines still show it.
-        let skip = column.saturating_sub(40);
-        let skip = if skip == 0 {
-            whole.chars().take_while(|c| c.is_whitespace()).count()
-        } else {
-            skip
-        };
         found.push(Found {
             path: path.to_path_buf(),
             line,
             column,
             length: hit.as_str().chars().count(),
-            preview: whole.chars().skip(skip).take(200).collect(),
+            preview: preview(whole, column),
         });
         if found.len() >= MOST_RESULTS {
             break;

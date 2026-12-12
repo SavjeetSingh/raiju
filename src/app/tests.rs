@@ -35,8 +35,86 @@ impl Driver {
             clipboard: String::new(),
             drawn: String::new(),
         };
+        driver.app.recycle = |path| {
+            let gone = if path.is_dir() {
+                fs::remove_dir_all(path)
+            } else {
+                fs::remove_file(path)
+            };
+            gone.map_err(|error| error.to_string())
+        };
         driver.settle();
         driver
+    }
+
+    /// For slow, real programs.
+    fn wait(&mut self, what: &str, done: &dyn Fn(&mut Driver) -> bool) {
+        let began = std::time::Instant::now();
+        while !done(self) {
+            let problems = &self.app.tab().unwrap().document.problems;
+            let seen = (&self.app.message, self.text(), problems);
+            assert!(began.elapsed().as_secs() < 60, "{what}: {seen:?}");
+            self.step(vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        println!("{what}: {:?}", began.elapsed());
+    }
+
+    fn status(&mut self) -> Status {
+        let project = self.app.project().unwrap();
+        self.app.code_help.status(&project)
+    }
+
+    /// The text under each problem in the active file.
+    fn underlined(&self) -> Vec<String> {
+        let document = &self.app.tab().unwrap().document;
+        let problems = document.problems.iter();
+        problems.map(|p| document.slice(p.range.clone())).collect()
+    }
+
+    /// Puts the cursor inside the last `word` in the active file.
+    fn place_cursor(&mut self, word: &str) {
+        let text = self.text();
+        let at = text[..text.rfind(word).unwrap()].chars().count() + 1;
+        let active = self.app.active;
+        self.app.tabs[active].document.select(at, at);
+    }
+
+    fn point_at(&mut self, word: &str) {
+        self.place_cursor(word);
+        let document = &self.app.tab().unwrap().document;
+        let (line, column) = document.position(document.primary().head);
+        let font = egui::FontId::monospace(self.app.size);
+        let (letter, row) = self.ctx.fonts_mut(|f| {
+            let row = (f.row_height(&font) * 1.3).round();
+            (f.glyph_width(&font, '0'), row)
+        });
+        let x = (6.0 + column as f32 + 0.5) * letter;
+        self.step(vec![Event::PointerMoved(pos2(
+            x,
+            34.0 + (line as f32 + 0.5) * row,
+        ))]);
+    }
+
+    fn right_click(&mut self, at: Pos2) {
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.step(vec![Event::PointerMoved(at)]);
+        self.step(vec![button(true)]);
+        self.step(vec![button(false)]);
+        self.step(vec![]);
+    }
+
+    fn replace_name(&mut self, name: &str) {
+        self.step(vec![]);
+        self.key(CTRL, Key::A);
+        self.type_text(name);
+        self.key(Modifiers::NONE, Key::Enter);
+        self.step(vec![]);
     }
 
     fn step(&mut self, mut events: Vec<Event>) {
@@ -424,6 +502,7 @@ fn problems_are_drawn_and_explained() {
             column,
             end_line,
             end_column,
+            units: Default::default(),
         },
         error,
         message: message.into(),
@@ -464,4 +543,345 @@ fn problems_are_drawn_and_explained() {
     assert!(!point(1.0, 0.0).contains("over three"), "skips the indent");
     assert!(point(1.0, 3.0).contains("over three"));
     assert!(point(3.0, 4.0).contains("missing at the very end"));
+}
+
+#[test]
+fn creating_files_and_folders() {
+    let mut d = Driver::new("create", &[("a.txt", "keep me")]);
+    let root = d.folder.clone();
+    d.app.ask_name(What::File(root.clone()));
+    d.replace_name("a.txt");
+    let error = d.app.naming.as_ref().unwrap().error.clone();
+    assert_eq!(error.unwrap(), "Something with that name already exists");
+    assert_eq!(d.on_disk("a.txt"), "keep me");
+    d.replace_name("../outside.txt");
+    assert!(d.app.naming.as_ref().unwrap().error.is_some());
+    d.replace_name("one/two/b.rs");
+    assert!(d.app.naming.is_none());
+    d.type_text("hi");
+    assert_eq!(d.text(), "hi", "the new file is open and ready for typing");
+    assert!(d.app.tree.expanded.contains(&root.join("one")));
+    assert!(d.drawn.contains("two"), "the list shows it: {}", d.drawn);
+
+    d.app.ask_name(What::Folder(root.join("one")));
+    d.replace_name("new");
+    assert!(root.join("one/new").is_dir());
+    d.app.ask_name(What::Folder(root));
+    d.step(vec![]);
+    d.key(Modifiers::NONE, Key::Escape);
+    assert!(d.app.naming.is_none());
+}
+
+#[test]
+fn renaming_keeps_open_files_with_their_unsaved_text() {
+    let files = [("src/a.txt", "a"), ("src/b.txt", "b"), ("c.txt", "c")];
+    let mut d = Driver::new("rename", &files);
+    let root = d.folder.clone();
+    d.open("c.txt");
+    d.open("src/a.txt");
+    d.type_text("x");
+    d.app.tree.expanded.insert(root.join("src"));
+    d.app.ask_name(What::Rename(root.join("src")));
+    d.replace_name("lib");
+    let path = d.app.tab().unwrap().document.path.clone();
+    assert_eq!(path, Some(root.join("lib").join("a.txt")));
+    assert!(d.app.tree.expanded.contains(&root.join("lib")));
+    assert_eq!(d.text(), "xa");
+
+    let ctx = d.ctx.clone();
+    d.app.run(Command::RenameFile, &ctx);
+    d.replace_name("b.txt");
+    assert!(
+        d.app.naming.as_ref().unwrap().error.is_some(),
+        "b.txt is taken"
+    );
+    d.replace_name("A.rs");
+    assert_eq!(d.app.tab().unwrap().highlighter.language.name, "Rust");
+    d.key(CTRL, Key::S);
+    assert!(d.app.question.is_none(), "{:?}", d.app.question);
+    assert_eq!(d.on_disk("lib/A.rs"), "xa");
+    assert!(!root.join("lib/a.txt").exists() && !root.join("src").exists());
+    assert_eq!(d.on_disk("lib/b.txt"), "b");
+}
+
+#[test]
+fn deleting_asks_first_and_keeps_unsaved_text() {
+    let files = [("old/a.txt", "a"), ("old/b.txt", "b"), ("c.txt", "c")];
+    let mut d = Driver::new("delete", &files);
+    let old = d.folder.join("old");
+    d.open("c.txt");
+    d.open("old/a.txt");
+    d.open("old/b.txt");
+    d.type_text("x");
+    d.app.ask_delete(old.clone());
+    d.step(vec![]);
+    d.step(vec![]);
+    d.key(Modifiers::NONE, Key::Enter);
+    assert!(d.app.question.is_none() && old.exists(), "Enter cancels");
+    d.app.ask_delete(old.clone());
+    d.app.answer(Answer::Save);
+    d.step(vec![]);
+    assert!(!old.exists());
+    let titles: Vec<String> = d.app.tabs.iter().map(|tab| tab.title()).collect();
+    assert_eq!(titles, ["c.txt", "b.txt"], "unsaved text stays open");
+}
+
+#[test]
+fn the_file_list_has_a_menu() {
+    let mut d = Driver::new("menu", &[("a.txt", "a")]);
+    d.right_click(pos2(60.0, 50.0));
+    assert!(
+        d.drawn.contains("Rename…") && d.drawn.contains("New file…"),
+        "{}",
+        d.drawn
+    );
+    d.key(Modifiers::NONE, Key::Escape);
+    d.step(vec![]);
+    d.right_click(pos2(60.0, 500.0));
+    assert!(d.drawn.contains("New folder…"), "{}", d.drawn);
+    assert!(
+        !d.drawn.contains("Rename…"),
+        "there is nothing to rename here"
+    );
+}
+
+/// Tries every kind of question through the app, with the real rust-analyzer.
+#[test]
+#[ignore = "slow: starts the real rust-analyzer. Run with: cargo test -- --ignored"]
+fn real_rust_analyzer_answers_questions() {
+    let toml = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let main = "mod shapes;\n\nfn main() {\n    let s = shapes::Square { side: 4 };\n    \n}\n";
+    let shapes = "/// A shape with *four* sides.\npub struct Square {\n    pub side: u32,\n}\n\nimpl Square {\n    pub fn area(&self) -> u32 {\n        self.side * self.side\n    }\n}\n\nfn area() {}\n";
+    let mut d = Driver::new(
+        "real",
+        &[
+            ("Cargo.toml", toml),
+            ("src/main.rs", main),
+            ("src/shapes.rs", shapes),
+        ],
+    );
+    d.app.sidebar = None;
+    d.open("src/main.rs");
+    d.app.toggle_code_help();
+    d.wait("ready", &|d| {
+        let project = d.app.project().unwrap();
+        matches!(d.app.code_help.status(&project), Status::Ready { .. })
+    });
+
+    // Suggestions after a dot, narrowed by typing, taken with Enter.
+    d.app.go_to(4, 4, 0);
+    d.type_text("let a = s.");
+    d.wait("suggestions after a dot", &|d| d.app.suggestions.is_some());
+    d.type_text("ar");
+    d.settle();
+    let list = d.app.suggestions.as_ref().unwrap();
+    let chosen = list.chosen_item().unwrap();
+    println!("  {} | {} | {}", chosen.label, chosen.detail, chosen.kind);
+    assert!(chosen.label.starts_with("area") && chosen.kind == "method");
+    assert!(d.drawn.contains("area"));
+    d.key(Modifiers::NONE, Key::Enter);
+    assert!(d.text().contains("let a = s.area"), "{}", d.text());
+    assert!(d.app.suggestions.is_none());
+    d.type_text("();");
+
+    // One that needs an import.
+    d.key(Modifiers::NONE, Key::Enter);
+    d.type_text("let m = HashMa");
+    d.wait("a suggestion with an import", &|d| {
+        let chosen = d
+            .app
+            .suggestions
+            .as_ref()
+            .and_then(|list| list.chosen_item());
+        chosen.is_some_and(|item| item.label.starts_with("HashMap"))
+    });
+    d.settle();
+    d.key(Modifiers::NONE, Key::Tab);
+    let text = d.text();
+    assert!(text.contains("use std::collections::HashMap;"), "{text}");
+    assert!(text.contains("let m = HashMap"), "{text}");
+    println!("{text}");
+    d.type_text("::<u8, u8>::new();");
+    d.key(Modifiers::NONE, Key::Escape);
+
+    // F12 must choose the method, not the free function with the same name.
+    let call = d.text().find("area()").unwrap() + 1;
+    d.app.tabs[0].document.select(call, call);
+    d.key(Modifiers::NONE, Key::F12);
+    d.wait("definition", &|d| d.app.active == 1);
+    assert_eq!(d.cursor(), (6, 11));
+
+    // Every use, across files.
+    d.key(Modifiers::SHIFT, Key::F12);
+    d.wait("uses", &|d| {
+        d.app
+            .search
+            .search
+            .as_ref()
+            .is_some_and(|search| !search.running)
+    });
+    let found = &d.app.search.search.as_ref().unwrap().found;
+    let lines: Vec<&str> = found.iter().map(|found| found.preview.as_str()).collect();
+    assert_eq!(lines, ["let a = s.area();", "pub fn area(&self) -> u32 {"]);
+
+    // Into the standard library, and onwards from there.
+    d.app.activate(0);
+    d.app.sidebar = None;
+    let name = d.text().rfind("HashMap").unwrap() + 2;
+    d.app.tabs[0].document.select(name, name);
+    d.key(Modifiers::NONE, Key::F12);
+    d.wait("library definition", &|d| d.app.tabs.len() == 3);
+    assert!(d.app.tab().unwrap().title().contains("map.rs"));
+    let project = d.app.project().unwrap();
+    assert!(d.app.code_help.status(&project) != Status::Off);
+    d.key(Modifiers::ALT, Key::ArrowLeft);
+
+    // Resting the pointer on a name.
+    d.step(vec![]);
+    let at = d.text().find("shapes::Square").unwrap() + 10;
+    let (line, column) = d.app.tabs[0].document.position(at);
+    d.app.tabs[0].document.select(0, 0);
+    let font = egui::FontId::monospace(d.app.size);
+    let (letter, row) = d.ctx.fonts_mut(|f| {
+        let row = (f.row_height(&font) * 1.3).round();
+        (f.glyph_width(&font, '0'), row)
+    });
+    let place = pos2(
+        (6.0 + column as f32 + 0.5) * letter,
+        34.0 + (line as f32 + 0.5) * row,
+    );
+    d.step(vec![Event::PointerMoved(place)]);
+    d.wait("hover", &|d| d.drawn.contains("four"));
+    assert!(d.drawn.contains("struct Square"), "{}", d.drawn);
+}
+
+/// One language through the whole app, with its real server.
+struct Language {
+    name: &'static str,
+    main: &'static str,
+    shapes: &'static str,
+    /// An unfinished line, the start of a method name, and how to finish it.
+    typing: [&'static str; 3],
+    /// Typed on its own line, and what to expect at the top of the file.
+    import: (&'static str, &'static str),
+    /// A name from the language's own library.
+    library: &'static str,
+}
+
+fn try_language(language: &Language, main: &str, shapes: &str, extra: &[(&str, &str)]) {
+    let mut files = vec![(main, language.main), (shapes, language.shapes)];
+    files.extend(extra);
+    let mut d = Driver::new(language.name, &files);
+    d.app.sidebar = None;
+    d.open(main);
+    d.app.toggle_code_help();
+    d.wait("ready", &|d| matches!(d.status(), Status::Ready { .. }));
+
+    // The mistake comes after emoji, which these servers count differently.
+    d.wait("mistake found", &|d| d.underlined() == ["WRONG"]);
+    let at = d.text().find("WRONG").unwrap();
+    let at = d.text()[..at].chars().count();
+    d.app.tabs[0].document.select(at, at + 5);
+    d.type_text("1");
+    d.wait("mistake cleared", &|d| d.underlined().is_empty());
+
+    let last = d.app.tabs[0].document.line_count() - 1;
+    d.app.go_to(last, 0, 0);
+    let [start, method, end] = language.typing;
+    d.type_text(start);
+    d.wait("suggestions after a dot", &|d| d.app.suggestions.is_some());
+    d.type_text(method);
+    d.settle();
+    let list = d.app.suggestions.as_ref().expect("suggestions");
+    let chosen = list.chosen_item().unwrap();
+    println!("  {} | {} | {}", chosen.label, chosen.detail, chosen.kind);
+    assert_eq!(chosen.label, "area");
+    d.key(Modifiers::NONE, Key::Enter);
+    d.type_text(end);
+    assert!(
+        d.text().ends_with(&format!("{start}area{end}")),
+        "{}",
+        d.text()
+    );
+
+    let (word, line) = language.import;
+    d.key(Modifiers::NONE, Key::Escape);
+    d.key(Modifiers::NONE, Key::Enter);
+    d.type_text(word);
+    d.wait("a suggestion with an import", &|d| {
+        let chosen = d.app.suggestions.as_ref().and_then(|l| l.chosen_item());
+        chosen.is_some_and(|item| item.label.starts_with(word))
+    });
+    // The import line is fetched separately, just after.
+    for _ in 0..10 {
+        d.settle();
+    }
+    d.key(Modifiers::NONE, Key::Tab);
+    assert!(d.text().contains(line), "{}", d.text());
+    d.key(Modifiers::NONE, Key::Escape);
+
+    d.point_at("Square");
+    d.wait("hover", &|d| d.drawn.contains("equal sides"));
+
+    d.place_cursor("area");
+    d.key(Modifiers::NONE, Key::F12);
+    d.wait("definition", &|d| d.app.active == 1);
+    let text = d.text();
+    let line = text.lines().nth(d.cursor().0).unwrap();
+    assert!(line.contains("area"), "{line}");
+    d.key(Modifiers::SHIFT, Key::F12);
+    d.wait("uses", &|d| {
+        let search = d.app.search.search.as_ref();
+        search.is_some_and(|search| !search.running && search.found.len() == 2)
+    });
+
+    d.app.activate(0);
+    d.app.sidebar = None;
+    d.place_cursor(language.library);
+    d.key(Modifiers::NONE, Key::F12);
+    d.wait("library definition", &|d| {
+        d.app.tabs.len() > 2 || d.app.search.query == language.library
+    });
+    println!("  {}", d.app.tab().unwrap().title());
+}
+
+#[test]
+#[ignore = "slow: needs TypeScript 7. Run with: cargo test -- --ignored"]
+fn real_typescript_answers_questions() {
+    let language = Language {
+        name: "typescript",
+        main: "import { Square } from \"./shapes\";\n\nconst s = new Square(4);\nconst \
+               crab = \"\u{1f980}\u{1f980}\"; const n: number = WRONG;\nconsole.log(crab, n, \
+               parseInt(\"1\"));\n",
+        shapes: "/** A shape with equal sides. */\nexport class Square {\n  constructor(public \
+                 side: number) {}\n  area(): number {\n    return this.side * this.side;\n  \
+                 }\n}\n\nexport function measureEverything() {}\n",
+        typing: ["const a = s.", "ar", "();"],
+        import: (
+            "measureEv",
+            "import { measureEverything, Square } from \"./shapes\";",
+        ),
+        library: "parseInt",
+    };
+    let config = "{ \"compilerOptions\": { \"strict\": true } }";
+    let extra = [("tsconfig.json", config)];
+    try_language(&language, "main.ts", "shapes.ts", &extra);
+}
+
+#[test]
+#[ignore = "slow: needs Pyright. Run with: cargo test -- --ignored"]
+fn real_python_answers_questions() {
+    let language = Language {
+        name: "python",
+        main: "from shapes import Square\n\ns = Square(4)\ncrab = \"\u{1f980}\u{1f980}\"; n = \
+               WRONG\nprint(crab, n, sorted([1]))\n",
+        shapes: "class Square:\n    \"\"\"A shape with equal sides.\"\"\"\n\n    def \
+                 __init__(self, side: int):\n        self.side = side\n\n    def area(self) -> \
+                 int:\n        return self.side * self.side\n\n\ndef measure_everything():\n    \
+                 pass\n",
+        typing: ["a = s.", "ar", "()"],
+        import: ("measure_ev", "measure_everything"),
+        library: "sorted",
+    };
+    try_language(&language, "main.py", "shapes.py", &[]);
 }
