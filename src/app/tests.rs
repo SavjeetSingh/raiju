@@ -511,6 +511,7 @@ fn problems_are_drawn_and_explained() {
         error,
         message: message.into(),
         from_save: false,
+        raw: Default::default(),
     };
     let problems = [
         problem(0, 4, 2, 0, false, "over three lines"),
@@ -579,7 +580,7 @@ fn creating_files_and_folders() {
 #[test]
 fn renaming_keeps_open_files_with_their_unsaved_text() {
     let files = [("src/a.txt", "a"), ("src/b.txt", "b"), ("c.txt", "c")];
-    let mut d = Driver::new("rename", &files);
+    let mut d = Driver::new("rename-name", &files);
     let root = d.folder.clone();
     d.open("c.txt");
     d.open("src/a.txt");
@@ -1094,4 +1095,449 @@ fn closing_a_terminal_stops_what_it_runs() {
     while pings() {
         assert!(began.elapsed().as_secs() < 20, "still running");
     }
+}
+
+// ---- Rename, tidying and quick fixes ----
+
+use serde_json::{Value, json};
+
+use crate::server::{Incoming, tests::Fake, to_uri};
+
+/// One edit: the line, the columns it covers, and the new text.
+type Change<'a> = (u64, [u64; 2], &'a str);
+
+impl Driver {
+    /// Turns on code help with a pretend server, after opening a Rust file.
+    fn pretend(&mut self) -> Fake {
+        let project = self.app.project().unwrap();
+        let (server, fake) = Fake::new();
+        self.app.code_help.pretend(project, server);
+        let ready = Incoming::Ready {
+            units: Default::default(),
+            triggers: Vec::new(),
+            wants_asking: false,
+            formats: true,
+        };
+        fake.say.send(ready).unwrap();
+        let (method, params) = ("experimental/serverStatus", json!({ "quiescent": true }));
+        let notice = Incoming::Notice {
+            method: method.into(),
+            params,
+        };
+        fake.say.send(notice).unwrap();
+        self.step(vec![]);
+        fake.heard();
+        fake
+    }
+
+    /// The question with this name that the server heard. It has to be there.
+    fn heard(&mut self, fake: &Fake, method: &str) -> Value {
+        self.step(vec![]);
+        let heard = fake.heard();
+        let found = heard
+            .iter()
+            .rev()
+            .find(|message| message["method"] == method);
+        found.unwrap_or_else(|| panic!("{heard:?}")).clone()
+    }
+
+    fn reply(&mut self, fake: &Fake, question: &Value, value: Value) {
+        let answer = Incoming::Answer {
+            id: question["id"].as_u64().unwrap(),
+            value: Some(value),
+            error: None,
+        };
+        fake.say.send(answer).unwrap();
+        self.step(vec![]);
+        self.step(vec![]);
+    }
+
+    fn file_changes(&self, files: &[(&str, &[Change])]) -> Value {
+        let files = files
+            .iter()
+            .map(|(file, changes)| (to_uri(&self.folder.join(file)), changes_to_json(changes)));
+        json!({ "changes": files.collect::<serde_json::Map<_, _>>() })
+    }
+
+    fn text_of(&self, file: &str) -> String {
+        let index = self.app.tab_of(&self.folder.join(file)).expect(file);
+        self.app.tabs[index].document.text()
+    }
+}
+
+fn changes_to_json(changes: &[Change]) -> Value {
+    let one = |(line, [start, end], text): &Change| {
+        json!({ "newText": text, "range": {
+            "start": { "line": line, "character": start },
+            "end": { "line": line, "character": end },
+        }})
+    };
+    changes.iter().map(one).collect()
+}
+
+const RENAME: &str = "textDocument/rename";
+const FORMAT: &str = "textDocument/formatting";
+
+#[test]
+fn rename_changes_every_file_as_one_step() {
+    let files = [
+        ("Cargo.toml", ""),
+        ("a.rs", "old(); old();"),
+        ("b.rs", "fn old() {}"),
+    ];
+    let mut d = Driver::new("rename-symbol", &files);
+    d.open("a.rs");
+    let fake = d.pretend();
+    d.key(Modifiers::NONE, Key::F2);
+    d.step(vec![]);
+    assert!(d.drawn.contains("Rename old everywhere"));
+    d.replace_name("2new");
+    assert!(d.drawn.contains("A name can only have"), "{}", d.drawn);
+    d.replace_name("new");
+    let question = d.heard(&fake, RENAME);
+    assert_eq!(question["params"]["newName"], "new");
+    assert!(d.drawn.contains("Finding every use"));
+    let here: &[Change] = &[(0, [0, 3], "new"), (0, [7, 10], "new")];
+    let answer = d.file_changes(&[("a.rs", here), ("b.rs", &[(0, [3, 6], "new")])]);
+    d.reply(&fake, &question, answer);
+    assert!(d.app.naming.is_none());
+    assert_eq!(
+        (d.text_of("a.rs"), d.app.active),
+        ("new(); new();".into(), 0)
+    );
+    assert_eq!(d.text_of("b.rs"), "fn new() {}");
+    assert!(d.drawn.contains("in 3 places, in 2 files"), "{}", d.drawn);
+    assert_eq!(d.on_disk("b.rs"), "fn old() {}", "only saving writes");
+
+    d.key(CTRL, Key::Z);
+    assert_eq!(d.text_of("a.rs"), "old(); old();");
+    assert_eq!(d.text_of("b.rs"), "fn old() {}");
+    d.key(CTRL, Key::Y);
+    assert_eq!(d.text_of("b.rs"), "fn new() {}");
+    d.app.format_on_save = false;
+    d.key(CTRL.plus(Modifiers::ALT), Key::S);
+    assert_eq!(d.on_disk("a.rs"), "new(); new();");
+    assert_eq!(d.on_disk("b.rs"), "fn new() {}");
+
+    // Undo leaves alone what was edited since.
+    d.app.tabs[1].document.select(0, 0);
+    d.app.tabs[1].document.type_char('x');
+    d.key(CTRL, Key::Z);
+    assert_eq!(d.text_of("a.rs"), "old(); old();");
+    assert_eq!(d.text_of("b.rs"), "xfn new() {}");
+}
+
+#[test]
+fn rename_changes_nothing_if_anything_does_not_fit() {
+    let files = [
+        ("Cargo.toml", ""),
+        ("a.rs", "old();"),
+        ("b.rs", "fn old() {}"),
+        ("node_modules/c.rs", "old"),
+    ];
+    let mut d = Driver::new("refuse", &files);
+    d.open("a.rs");
+    let fake = d.pretend();
+    let first: &[Change] = &[(0, [0, 3], "new")];
+    let outside = d.folder.with_file_name("elsewhere.rs");
+    let mut answers = vec![
+        (
+            "another word there",
+            d.file_changes(&[("a.rs", first), ("b.rs", &[(0, [0, 2], "new")])]),
+        ),
+        (
+            "past the end",
+            d.file_changes(&[("a.rs", first), ("b.rs", &[(9, [0, 3], "new")])]),
+        ),
+        (
+            "two in one place",
+            d.file_changes(&[("a.rs", &[(0, [0, 3], "new"), (0, [1, 3], "x")])]),
+        ),
+        (
+            "a missing file",
+            d.file_changes(&[("a.rs", first), ("gone.rs", first)]),
+        ),
+        (
+            "a library",
+            d.file_changes(&[("a.rs", first), ("node_modules/c.rs", first)]),
+        ),
+        ("nothing", Value::Null),
+    ];
+    let mut other = d.file_changes(&[("a.rs", first)]);
+    other["changes"][to_uri(&outside)] = changes_to_json(first);
+    answers.push(("outside the project", other));
+    d.key(Modifiers::NONE, Key::F2);
+    for (what, answer) in answers {
+        d.replace_name("new");
+        let question = d.heard(&fake, RENAME);
+        d.reply(&fake, &question, answer);
+        let error = d.app.naming.as_ref().expect(what).error.clone();
+        println!("{what}: {}", error.expect(what));
+        assert_eq!((d.text(), d.app.tabs.len()), ("old();".into(), 1), "{what}");
+        assert!(!d.app.tabs[0].document.is_dirty());
+    }
+
+    // An open file changed while the server was thinking.
+    d.replace_name("new");
+    let question = d.heard(&fake, RENAME);
+    d.app.tabs[0].document.type_char('x');
+    let answer = d.file_changes(&[("a.rs", first)]);
+    d.reply(&fake, &question, answer.clone());
+    assert_eq!(d.text(), "xold();");
+
+    // Closing the box means no.
+    d.key(CTRL, Key::Z);
+    d.app.tabs[0].document.undo();
+    d.replace_name("new");
+    let question = d.heard(&fake, RENAME);
+    d.app.close_naming();
+    d.reply(&fake, &question, answer);
+    assert_eq!(d.text(), "old();");
+}
+
+#[test]
+fn saving_tidies_first_but_never_waits_forever() {
+    let mut d = Driver::new("tidy", &[("Cargo.toml", ""), ("a.rs", "a  b")]);
+    d.open("a.rs");
+    let fake = d.pretend();
+    d.type_text("x");
+    d.key(CTRL, Key::S);
+    let question = d.heard(&fake, FORMAT);
+    assert_eq!(question["params"]["options"]["insertSpaces"], true);
+    assert!(d.app.tabs[0].document.is_dirty(), "still waiting");
+    d.reply(&fake, &question, changes_to_json(&[(0, [3, 4], "")]));
+    assert_eq!(d.on_disk("a.rs"), "xa b");
+    assert!(!d.app.tabs[0].document.is_dirty());
+    assert_eq!(d.cursor(), (0, 1));
+
+    // Nothing to tidy leaves nothing to undo.
+    let last = d.app.tabs[0].document.last_change();
+    d.key(CTRL, Key::S);
+    let question = d.heard(&fake, FORMAT);
+    d.reply(&fake, &question, changes_to_json(&[(0, [0, 4], "xa b")]));
+    assert_eq!(d.app.tabs[0].document.last_change(), last);
+
+    // More was typed before the answer came.
+    d.key(CTRL, Key::S);
+    let question = d.heard(&fake, FORMAT);
+    d.type_text("y");
+    d.reply(&fake, &question, changes_to_json(&[(0, [0, 4], "gone")]));
+    assert_eq!(d.on_disk("a.rs"), "xya b");
+
+    d.type_text("z");
+    d.key(CTRL, Key::S);
+    d.wait("saved without an answer", &|d| {
+        d.on_disk("a.rs") == "xyza b"
+    });
+    assert!(!d.app.tabs[0].document.is_dirty());
+
+    d.app.format_on_save = false;
+    d.type_text("!");
+    d.key(CTRL, Key::S);
+    assert_eq!(d.on_disk("a.rs"), "xyz!a b", "at once when turned off");
+}
+
+#[test]
+fn quick_fixes_are_listed_and_applied() {
+    let mut d = Driver::new("fixes", &[("Cargo.toml", ""), ("a.rs", "let x = WRONG;")]);
+    d.open("a.rs");
+    let fake = d.pretend();
+    let range = json!({
+        "start": { "line": 0, "character": 8 }, "end": { "line": 0, "character": 13 },
+    });
+    let problem = json!({ "range": range, "severity": 1, "message": "no", "code": 2304 });
+    let uri = to_uri(&d.folder.join("a.rs"));
+    let notice = Incoming::Notice {
+        method: "textDocument/publishDiagnostics".into(),
+        params: json!({ "uri": uri, "diagnostics": [problem] }),
+    };
+    fake.say.send(notice).unwrap();
+    d.step(vec![]);
+
+    // The cursor only has to be on the same line.
+    d.key(CTRL, Key::Period);
+    let question = d.heard(&fake, "textDocument/codeAction");
+    assert_eq!(question["params"]["range"], range);
+    assert_eq!(
+        question["params"]["context"]["diagnostics"][0]["code"],
+        2304
+    );
+    let edit = d.file_changes(&[("a.rs", &[(0, [8, 13], "1")])]);
+    let list = json!([
+        { "title": "Runs something", "command": "x" },
+        { "title": "Second", "data": 7 },
+        { "title": "First", "isPreferred": true, "edit": edit },
+    ]);
+    d.reply(&fake, &question, list.clone());
+    assert!(d.app.shown_fixes().is_some());
+    // A new pop-up is measured for one frame before it shows.
+    d.step(vec![]);
+    assert!(d.drawn.contains("First\nSecond"), "{}", d.drawn);
+    assert!(!d.drawn.contains("Runs something"));
+    d.key(Modifiers::NONE, Key::Enter);
+    assert_eq!(d.text(), "let x = 1;");
+    d.key(CTRL, Key::Z);
+    assert_eq!(d.text(), "let x = WRONG;");
+
+    // One whose changes come later.
+    d.key(CTRL, Key::Period);
+    let question = d.heard(&fake, "textDocument/codeAction");
+    d.reply(&fake, &question, list.clone());
+    d.key(Modifiers::NONE, Key::ArrowDown);
+    d.key(Modifiers::NONE, Key::Enter);
+    let question = d.heard(&fake, "codeAction/resolve");
+    assert_eq!(question["params"]["data"], 7);
+    let edit = d.file_changes(&[("a.rs", &[(0, [8, 13], "2")])]);
+    d.reply(&fake, &question, json!({ "title": "Second", "edit": edit }));
+    assert_eq!(d.text(), "let x = 2;");
+
+    // Typing makes the list go away.
+    d.key(CTRL, Key::Period);
+    let question = d.heard(&fake, "textDocument/codeAction");
+    d.reply(&fake, &question, list);
+    assert!(d.app.shown_fixes().is_some());
+    d.type_text("y");
+    d.step(vec![]);
+    assert!(d.app.fixes.is_none());
+    d.key(CTRL, Key::Period);
+    let question = d.heard(&fake, "textDocument/codeAction");
+    d.reply(&fake, &question, json!([]));
+    assert!(d.drawn.contains("No quick fix found here"));
+}
+
+/// Renames `area` from its use, with the file that defines it closed. Then puts it back.
+fn try_rename(d: &mut Driver, shapes: &str) {
+    let before = d.text();
+    d.place_cursor("area");
+    d.key(Modifiers::NONE, Key::F2);
+    d.step(vec![]);
+    d.replace_name("surface");
+    // Pyright says no until it has listed the project's files, just after starting.
+    d.wait("renamed", &|d| {
+        let error = d.app.naming.as_ref().and_then(|it| it.error.clone());
+        if let Some(error) = error {
+            assert!(error.contains("still being read"), "{error}");
+            d.key(Modifiers::NONE, Key::Enter);
+        }
+        d.app.naming.is_none()
+    });
+    println!("  {:?}", d.app.message);
+    assert!(
+        d.text().contains("surface") && !d.text().contains("area"),
+        "{}",
+        d.text()
+    );
+    assert!(
+        d.text_of(shapes).contains("surface"),
+        "{}",
+        d.text_of(shapes)
+    );
+    d.key(CTRL, Key::Z);
+    assert_eq!(d.text(), before);
+    assert_eq!(d.text_of(shapes), d.on_disk(shapes));
+}
+
+fn try_fix(d: &mut Driver, word: &str, title: &str) {
+    d.place_cursor(word);
+    // Servers can need a moment before they know about a mistake.
+    let began = std::time::Instant::now();
+    while d.app.shown_fixes().is_none() {
+        assert!(began.elapsed().as_secs() < 60, "{:?}", d.app.message);
+        d.key(CTRL, Key::Period);
+        d.settle();
+    }
+    let fixes = d.app.fixes.as_mut().unwrap();
+    let titles: Vec<&str> = fixes.items.iter().map(|fix| fix.title.as_str()).collect();
+    println!("  fixes: {titles:?}");
+    fixes.chosen = titles.iter().position(|one| one.contains(title)).unwrap();
+    d.key(Modifiers::NONE, Key::Enter);
+    d.wait("fixed", &|d| d.app.fixes.is_none());
+}
+
+#[test]
+#[ignore = "slow: starts the real rust-analyzer. Run with: cargo test -- --ignored"]
+fn real_rust_analyzer_repairs_code() {
+    let toml = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let main = "mod shapes;\n\nfn main() {\n    let s = shapes::Square { side: 4 };\n    \
+                println!(\"{}\",   s.area());\n    let m = HashMap::<u8, u8>::new();\n}\n";
+    let shapes = "pub struct Square {\n    pub side: u32,\n}\n\nimpl Square {\n    pub fn area(&self) \
+                  -> u32 {\n        self.side * self.side\n    }\n}\n";
+    let files = [
+        ("Cargo.toml", toml),
+        ("src/main.rs", main),
+        ("src/shapes.rs", shapes),
+    ];
+    let mut d = Driver::new("repairs", &files);
+    d.open("src/main.rs");
+    d.app.toggle_code_help();
+    d.wait("ready", &|d| matches!(d.status(), Status::Ready { .. }));
+    try_rename(&mut d, "src/shapes.rs");
+    try_fix(&mut d, "HashMap", "std::collections::HashMap");
+    assert!(
+        d.text().contains("use std::collections::HashMap;"),
+        "{}",
+        d.text()
+    );
+    d.key(CTRL, Key::S);
+    d.wait("saved", &|d| !d.app.tabs[0].document.is_dirty());
+    let saved = d.on_disk("src/main.rs");
+    assert!(saved.contains("println!(\"{}\", s.area());"), "{saved}");
+
+    // Code that doesn't make sense yet is saved as it is.
+    d.app.go_to(0, 0, 0);
+    d.type_text("fn  broken( ");
+    d.key(CTRL, Key::S);
+    d.wait("saved", &|d| !d.app.tabs[0].document.is_dirty());
+    let saved = d.on_disk("src/main.rs");
+    assert!(saved.starts_with("fn  broken( use"), "{saved}");
+}
+
+#[test]
+#[ignore = "slow: needs TypeScript 7. Run with: cargo test -- --ignored"]
+fn real_typescript_repairs_code() {
+    let main = "import { Square } from \"./shapes\";\n\nconst s = new Square(4);\nconsole.log(  \
+                s.area());\nmeasureEverything();\n";
+    let shapes = "export class Square {\n  constructor(public side: number) {}\n  area(): number {\n    \
+                  return this.side * this.side;\n  }\n}\n\nexport function measureEverything() {}\n";
+    let files = [
+        ("tsconfig.json", "{}"),
+        ("main.ts", main),
+        ("shapes.ts", shapes),
+    ];
+    let mut d = Driver::new("repairs-ts", &files);
+    d.open("main.ts");
+    d.app.toggle_code_help();
+    d.wait("ready", &|d| matches!(d.status(), Status::Ready { .. }));
+    try_rename(&mut d, "shapes.ts");
+    d.wait("mistake", &|d| d.underlined() == ["measureEverything"]);
+    try_fix(&mut d, "measureEverything", "import");
+    assert!(
+        d.text().contains("import { measureEverything, Square }"),
+        "{}",
+        d.text()
+    );
+    d.key(CTRL, Key::S);
+    d.wait("saved", &|d| !d.app.tabs[0].document.is_dirty());
+    let saved = d.on_disk("main.ts");
+    assert!(saved.contains("console.log(s.area());"), "{saved}");
+}
+
+#[test]
+#[ignore = "slow: needs Pyright. Run with: cargo test -- --ignored"]
+fn real_python_renames() {
+    let main = "from shapes import Square\n\nprint(Square(4).area())\n";
+    let shapes = "class Square:\n    def __init__(self, side: int):\n        self.side = side\n\n    \
+                  def area(self) -> int:\n        return self.side * self.side\n";
+    let files = [("main.py", main), ("shapes.py", shapes)];
+    let mut d = Driver::new("repairs-py", &files);
+    d.open("main.py");
+    d.app.toggle_code_help();
+    d.wait("ready", &|d| matches!(d.status(), Status::Ready { .. }));
+    try_rename(&mut d, "shapes.py");
+    d.type_text(" ");
+    d.key(CTRL, Key::S);
+    assert!(
+        !d.app.tabs[0].document.is_dirty(),
+        "it can't tidy, so nothing waits"
+    );
 }

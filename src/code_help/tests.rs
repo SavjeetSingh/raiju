@@ -358,6 +358,7 @@ fn questions_go_out_with_the_newest_text_and_answers_come_back() {
         units: Units::Utf16,
         triggers: vec![".".into(), " ".into()],
         wants_asking: false,
+        formats: false,
     };
     fake.say.send(ready).unwrap();
     say(
@@ -385,7 +386,13 @@ fn questions_go_out_with_the_newest_text_and_answers_come_back() {
     let place = json!({ "uri": to_uri(&project.root.join("a.rs")), "range": range });
     let id = heard[1]["id"].as_u64().unwrap();
     let value = Some(json!([place, place]));
-    fake.say.send(Incoming::Answer { id, value }).unwrap();
+    fake.say
+        .send(Incoming::Answer {
+            id,
+            value,
+            error: None,
+        })
+        .unwrap();
     help.update(&mut tabs, folder);
     let answers = help.take_answers();
     assert_eq!(Some(answers[0].ticket), ticket);
@@ -405,6 +412,7 @@ fn some_servers_report_problems_only_when_asked() {
         units: Units::Utf16,
         triggers: Vec::new(),
         wants_asking: true,
+        formats: false,
     };
     fake.say.send(ready).unwrap();
     let asked = |fake: &Fake| -> Vec<(u64, String)> {
@@ -421,7 +429,13 @@ fn some_servers_report_problems_only_when_asked() {
     };
     let answer = |id: u64, list: Value| {
         let value = Some(json!({ "kind": "full", "items": list }));
-        fake.say.send(Incoming::Answer { id, value }).unwrap();
+        fake.say
+            .send(Incoming::Answer {
+                id,
+                value,
+                error: None,
+            })
+            .unwrap();
     };
     let wrong = json!([{ "message": "no", "range": {
         "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 3 },

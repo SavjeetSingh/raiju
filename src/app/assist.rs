@@ -13,7 +13,7 @@ use crate::{
 
 /// How long the pointer rests on a name before asking about it.
 const REST: Duration = Duration::from_millis(300);
-const NO_PROJECT: &str = "Open a file in a project that code help supports first";
+pub(super) const NO_PROJECT: &str = "Open a file in a project that code help supports first";
 
 /// A jump or a list of uses that hasn't been answered yet.
 pub struct Looking {
@@ -39,7 +39,7 @@ impl App {
         self.code_help.project(file, folder)
     }
 
-    fn ask(&mut self, at: usize, question: Ask) -> Option<Ticket> {
+    pub(super) fn ask(&mut self, at: usize, question: Ask) -> Option<Ticket> {
         let project = self.project()?;
         let document = &self.tabs.get(self.active)?.document;
         self.code_help.ask(&project, document, at, question)
@@ -115,14 +115,11 @@ impl App {
         };
         let head = document.primary().head;
         let word = document.slice(document.word_around(head)).trim().into();
+        let uses = question == Ask::Uses;
         let Some(ticket) = self.ask(head, question) else {
             return false;
         };
-        self.looking = Some(Looking {
-            ticket,
-            word,
-            uses: question == Ask::Uses,
-        });
+        self.looking = Some(Looking { ticket, word, uses });
         true
     }
 
@@ -163,12 +160,8 @@ impl App {
             match files.last_mut() {
                 Some((last, _, places)) if *last == path => places.push(place),
                 _ => {
-                    let key = workspace::path_key(&path);
-                    let open = self.tabs.iter().find(|tab| {
-                        let path = tab.document.path.as_deref();
-                        path.map(workspace::path_key).as_ref() == Some(&key)
-                    });
-                    let text = open.map(|tab| tab.document.text());
+                    let open = self.tab_of(&path);
+                    let text = open.map(|index| self.tabs[index].document.text());
                     files.push((path, text, vec![place]));
                 }
             }
@@ -192,9 +185,13 @@ impl App {
         }
         self.update_hover(ctx);
         self.update_suggestions(ctx);
+        self.update_repairs(ctx);
     }
 
     fn take_reply(&mut self, reply: &Reply) {
+        if self.take_repair(reply) {
+            return;
+        }
         if let Some(looking) = self.looking.take_if(|it| it.ticket == reply.ticket) {
             self.found_places(looking, reply);
         } else if let Some(waiting) = self.waiting.take_if(|it| it.ticket == reply.ticket) {
@@ -350,7 +347,9 @@ impl App {
             return;
         }
         if let Some((index, item)) = list.needs_details() {
-            let ticket = self.code_help.resolve(&list.project, &item);
+            let ticket = self
+                .code_help
+                .resolve(&list.project, "completionItem/resolve", &item);
             list.resolving = ticket.map(|ticket| (ticket, index));
         }
     }

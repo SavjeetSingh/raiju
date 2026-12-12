@@ -10,6 +10,9 @@ If lessons resume, the code they use is in `examples/terminal` (lessons say `src
 - `document.rs` and `syntax.rs` never draw. Every edit goes through `Document`.
 - Never lose the user's text: ask before closing unsaved work, and never
   overwrite a file that another program changed.
+- Changes to several files are made in full or not at all, and only in open tabs:
+  nothing is written until the user saves.
+- Saving must never wait for a language server for more than a moment.
 - Only visible lines are laid out. Slow work (listing, searching) runs on a
   background thread. Nothing redraws while the app is idle.
 - Code help stays off until the user turns it on for a project, because checking a

@@ -10,6 +10,7 @@ use std::{
 };
 
 use ropey::{Rope, RopeSlice};
+use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const TAB_WIDTH: usize = 4;
@@ -120,6 +121,8 @@ pub struct Problem {
     pub message: String,
     /// Found by checking the saved files, so it says nothing new until the next save.
     pub from_save: bool,
+    /// In the server's own words, which it wants to hear again when asked for a fix.
+    pub raw: Value,
 }
 
 /// What the file looked like on disk when we last read or wrote it.
@@ -215,7 +218,7 @@ impl Document {
         result?;
         self.path = Some(path.to_path_buf());
         self.stamp = disk_stamp(path);
-        self.saved_id = self.state_id();
+        self.saved_id = self.last_change();
         self.group_open = false;
         Ok(())
     }
@@ -268,12 +271,18 @@ impl Document {
         Ok(())
     }
 
-    fn state_id(&self) -> u64 {
+    /// The number of the change that undo would take back. 0 is none.
+    pub fn last_change(&self) -> u64 {
         self.undo.last().map_or(0, |change| change.id)
     }
 
+    /// The number of the change that redo would make again.
+    pub fn next_redo(&self) -> Option<u64> {
+        self.redo.last().map(|change| change.id)
+    }
+
     pub fn is_dirty(&self) -> bool {
-        self.state_id() != self.saved_id
+        self.last_change() != self.saved_id
     }
 
     pub fn line_ending(&self) -> &'static str {
@@ -286,6 +295,11 @@ impl Document {
         } else {
             format!("Spaces: {}", self.indent.len())
         }
+    }
+
+    /// How many spaces make one step, or `None` for tabs.
+    pub fn indent_width(&self) -> Option<usize> {
+        (self.indent != "\t").then_some(self.indent.len())
     }
 
     /// The first line changed since the last call, so colours can be recomputed from there.
@@ -326,6 +340,15 @@ impl Document {
             .iter()
             .filter(|problem| problem.range.start <= at && at <= problem.range.end)
             .min_by_key(|problem| (!problem.error, problem.range.len()))
+    }
+
+    /// The problem at a position, or else the closest one on its line.
+    pub fn problem_near(&self, at: usize) -> Option<&Problem> {
+        let line = self.line_of(at);
+        let on_line = |problem: &&Problem| self.line_of(problem.range.start) == line;
+        let distance = |problem: &&Problem| at.abs_diff(problem.range.start);
+        self.problem_at(at)
+            .or_else(|| self.problems.iter().filter(on_line).min_by_key(distance))
     }
 
     // ---- Reading ----
@@ -410,6 +433,33 @@ impl Document {
         let start = self.offset_in(place.line, place.column, place.units);
         let end = self.offset_in(place.end_line, place.end_column, place.units);
         start..end.max(start)
+    }
+
+    /// Turns places into positions, in order, and leaves out changes that change nothing.
+    /// `None` if they don't fit this text, which means they were made for another.
+    pub fn fit(&self, edits: &[(Place, String)]) -> Option<Vec<(Range<usize>, String)>> {
+        let exact = |line: usize, column: usize, units: Units| {
+            // The end of the text can be written as the start of one more line.
+            if line == self.line_count() && column == 0 {
+                return Some(self.len());
+            }
+            let at = (line < self.line_count()).then(|| self.offset_in(line, column, units))?;
+            (self.position_in(at, units) == (line, column)).then_some(at)
+        };
+        let mut fitted = Vec::with_capacity(edits.len());
+        for (place, text) in edits {
+            let start = exact(place.line, place.column, place.units)?;
+            let end = exact(place.end_line, place.end_column, place.units)?;
+            if end < start {
+                return None;
+            }
+            if self.slice(start..end) != *text {
+                fitted.push((start..end, text.clone()));
+            }
+        }
+        fitted.sort_by_key(|(range, _)| (range.start, range.end));
+        let overlap = |pair: &[(Range<usize>, String)]| pair[1].0.start < pair[0].0.end;
+        (!fitted.windows(2).any(overlap)).then_some(fitted)
     }
 
     pub fn byte_to_char(&self, byte: usize) -> usize {

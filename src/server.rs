@@ -33,11 +33,15 @@ pub enum Incoming {
         triggers: Vec<String>,
         /// It reports problems only when asked, instead of by itself.
         wants_asking: bool,
+        /// It can tidy a whole file.
+        formats: bool,
     },
     /// The reply to `Server::ask`. `None` if it couldn't answer.
     Answer {
         id: u64,
         value: Option<Value>,
+        /// Why it couldn't.
+        error: Option<String>,
     },
     Notice {
         method: String,
@@ -204,6 +208,7 @@ fn initialize(tool: &Tool, root: &Path) -> Value {
             "capabilities": {
                 // Columns counted in characters are best, the same way `Document` counts.
                 "general": { "positionEncodings": ["utf-32", "utf-16"] },
+                "workspace": { "workspaceEdit": { "documentChanges": true } },
                 "textDocument": {
                     "synchronization": { "didSave": true },
                     "publishDiagnostics": {},
@@ -215,6 +220,18 @@ fn initialize(tool: &Tool, root: &Path) -> Value {
                             "properties": ["detail", "documentation", "additionalTextEdits"],
                         },
                     }},
+                    "formatting": {},
+                    "rename": {},
+                    "codeAction": {
+                        "codeActionLiteralSupport": {
+                            "codeActionKind": { "valueSet": ["quickfix"] },
+                        },
+                        "isPreferredSupport": true,
+                        "disabledSupport": true,
+                        "dataSupport": true,
+                        // Lets it work out the changes only for the fix that is chosen.
+                        "resolveSupport": { "properties": ["edit"] },
+                    },
                 },
                 "experimental": { "serverStatusNotification": true },
             },
@@ -280,13 +297,18 @@ fn listen(
                     units,
                     triggers,
                     wants_asking: able["diagnosticProvider"].is_object(),
+                    formats: match &able["documentFormattingProvider"] {
+                        Value::Bool(can) => *can,
+                        options => options.is_object(),
+                    },
                 });
                 wake();
             }
             (Some(id), None) => {
                 let value = message.get("result").cloned();
+                let error = message["error"]["message"].as_str().map(str::to_string);
                 if let Some(id) = id.as_u64() {
-                    let _ = events.send(Incoming::Answer { id, value });
+                    let _ = events.send(Incoming::Answer { id, value, error });
                     wake();
                 }
             }

@@ -2,8 +2,8 @@
 
 use std::{io, path::Component};
 
-use super::*;
-use crate::workspace::path_key;
+use super::{repairs::Texts, *};
+use crate::{code_help::Ticket, workspace::path_key};
 
 /// A name being typed, for something new or something that exists.
 pub struct Naming {
@@ -12,6 +12,8 @@ pub struct Naming {
     pub error: Option<String>,
     /// Not shown yet, so the text still has to be selected.
     pub fresh: bool,
+    /// A server is working out the changes.
+    pub waiting: Option<(Ticket, Texts)>,
 }
 
 #[derive(Clone)]
@@ -21,12 +23,18 @@ pub enum What {
     Folder(PathBuf),
     /// The path it has now.
     Rename(PathBuf),
+    /// A name in the code, and where it is in the active file.
+    Symbol {
+        word: String,
+        at: usize,
+    },
 }
 
 impl App {
     pub fn ask_name(&mut self, what: What) {
         let text = match &what {
             What::Rename(path) => name_of(path),
+            What::Symbol { word, .. } => word.clone(),
             _ => String::new(),
         };
         self.picker = None;
@@ -35,6 +43,7 @@ impl App {
             text,
             error: None,
             fresh: true,
+            waiting: None,
         });
     }
 
@@ -47,6 +56,19 @@ impl App {
     pub fn accept_name(&mut self) {
         let Some(naming) = &self.naming else { return };
         let (what, text) = (naming.what.clone(), naming.text.trim().to_string());
+        if let What::Symbol { word, at } = &what {
+            if naming.waiting.is_some() {
+                return;
+            }
+            if text == *word {
+                return self.close_naming();
+            }
+            let asked = self.rename_everywhere(*at, &text);
+            if let (Err(error), Some(naming)) = (asked, &mut self.naming) {
+                naming.error = Some(error);
+            }
+            return;
+        }
         let done = check_name(&text).and_then(|name| match &what {
             What::File(folder) => self.create_file(&folder.join(name)),
             What::Folder(folder) => self.create_folder(&folder.join(name)),
@@ -54,6 +76,7 @@ impl App {
                 Err("A name can't contain a slash".into())
             }
             What::Rename(path) => self.rename(path, &path.with_file_name(name)),
+            What::Symbol { .. } => Ok(()),
         });
         match done {
             Ok(()) => self.close_naming(),
@@ -195,7 +218,7 @@ pub fn name_of(path: &Path) -> String {
 }
 
 /// What follows `folder` in `path`, if it is that folder or something in it.
-fn inside(path: &Path, folder: &Path) -> Option<PathBuf> {
+pub fn inside(path: &Path, folder: &Path) -> Option<PathBuf> {
     let mut parts = path.components();
     for wanted in folder.components() {
         let part = parts.next()?;

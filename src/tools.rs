@@ -84,7 +84,8 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         language: "C++",
         program: "clangd",
-        arguments: &[],
+        // Only tidies projects that say how they want to look.
+        arguments: &["--fallback-style=none"],
         files: &[
             ("c", "c"),
             ("h", "cpp"),

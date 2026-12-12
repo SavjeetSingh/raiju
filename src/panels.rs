@@ -57,7 +57,7 @@ impl App {
                 Some(tab) => {
                     // The list of suggestions has the screen to itself.
                     let about = match (&self.hover, &self.suggestions) {
-                        (Some(hover), None) => hover.pieces.as_slice(),
+                        (Some(hover), None) if self.fixes.is_none() => hover.pieces.as_slice(),
                         _ => &[],
                     };
                     view::show(ui, tab, &self.matches, about, theme, self.size);
@@ -65,6 +65,7 @@ impl App {
                 None => self.welcome(ui, theme),
             });
         self.suggestions(ui, theme);
+        self.fix_list(ui, theme);
         self.picker(ui, theme);
         self.name_box(ui, theme);
         self.question(ui, theme);
@@ -586,20 +587,11 @@ impl App {
         let screen = ctx.content_rect();
         let width = 460.0f32.min(screen.width() - 20.0);
         let height = ROW * list.shown.len().min(9) as f32 + 8.0;
-        // Below the line, or above it when there is no room.
-        let below = caret.bottom() + 4.0;
-        let top = if below + height + 30.0 < screen.bottom() {
-            below
-        } else {
-            (caret.top() - height - 4.0).max(screen.top())
-        };
-        let most_left = (screen.right() - width - 10.0).max(screen.left());
-        let left = (caret.left() - 12.0).clamp(screen.left(), most_left);
         let moved = std::mem::take(&mut list.moved);
         let mut clicked = None;
         egui::Area::new(Id::unique("suggestions"))
             .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(left, top))
+            .fixed_pos(beside(caret, vec2(width, height), screen))
             .constrain(false)
             .show(&ctx, |ui| {
                 popup_frame(theme).inner_margin(4).show(ui, |ui| {
@@ -628,6 +620,76 @@ impl App {
     }
 
     /// Asks for the name of something new, or a new name.
+    /// Quick fixes for the problem at the cursor.
+    fn fix_list(&mut self, ui: &mut Ui, theme: &Theme) {
+        let caret = self.tab().and_then(|tab| tab.caret);
+        let (Some(fixes), Some(caret)) = (self.shown_fixes(), caret) else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        let screen = ctx.content_rect();
+        let font = FontId::proportional(13.5);
+        let titles: Vec<_> = fixes
+            .items
+            .iter()
+            .map(|fix| {
+                let title = fix.title.clone();
+                ui.painter().layout_no_wrap(title, font.clone(), theme.text)
+            })
+            .collect();
+        let widest = titles
+            .iter()
+            .map(|title| title.size().x)
+            .fold(0.0, f32::max);
+        let width = (widest + 44.0).clamp(220.0, (screen.width() - 20.0).max(220.0));
+        let height = ROW * titles.len().min(9) as f32 + 8.0;
+        let mut clicked = None;
+        egui::Area::new(Id::unique("fixes"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(beside(caret, vec2(width, height), screen))
+            .constrain(false)
+            .show(&ctx, |ui| {
+                popup_frame(theme).inner_margin(4).show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ScrollArea::vertical()
+                        .max_height(height - 8.0)
+                        .show(ui, |ui| {
+                            for (index, title) in titles.into_iter().enumerate() {
+                                let size = vec2(ui.available_width(), ROW);
+                                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                                let chosen = index == fixes.chosen;
+                                if chosen || response.hovered() {
+                                    let fill = if chosen {
+                                        theme.selection
+                                    } else {
+                                        theme.current_line
+                                    };
+                                    ui.painter().rect_filled(rect, 4.0, fill);
+                                }
+                                let bolt = Rect::from_center_size(
+                                    rect.left_center() + vec2(14.0, 0.0),
+                                    vec2(10.0, 13.0),
+                                );
+                                let color = if chosen { theme.accent } else { theme.dim };
+                                draw_bolt(ui, bolt, color);
+                                let place = rect.left_center() + vec2(28.0, -title.size().y / 2.0);
+                                let painter =
+                                    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                                painter.galley(place, title, theme.text);
+                                if response.clicked() {
+                                    clicked = Some(index);
+                                }
+                            }
+                        });
+                });
+            });
+        if let (Some(index), Some(fixes)) = (clicked, &mut self.fixes) {
+            fixes.chosen = index;
+            self.accept_fix();
+        }
+    }
+
     fn name_box(&mut self, ui: &mut Ui, theme: &Theme) {
         let root = self.workspace.as_ref().map(|space| space.root.clone());
         let Some(naming) = &mut self.naming else {
@@ -641,6 +703,7 @@ impl App {
             What::File(folder) => (format!("New file{}", place(folder)), "Create"),
             What::Folder(folder) => (format!("New folder{}", place(folder)), "Create"),
             What::Rename(path) => (format!("Rename {}", name_of(path)), "Rename"),
+            What::Symbol { word, .. } => (format!("Rename {word} everywhere"), "Rename"),
         };
         let mut accept = false;
         let mut cancel = false;
@@ -676,9 +739,13 @@ impl App {
                     select_all_text(ui, input.id, &naming.text[..end]);
                     input.request_focus();
                 }
-                let error = naming.error.as_deref().unwrap_or_default();
+                let (note, color) = match (&naming.error, &naming.waiting) {
+                    (_, Some(_)) => ("Finding every use…", theme.dim),
+                    (Some(error), None) => (error.as_str(), theme.error),
+                    (None, None) => ("", theme.dim),
+                };
                 ui.add_space(4.0);
-                ui.label(RichText::new(error).color(theme.error));
+                ui.label(RichText::new(note).color(color));
                 ui.add_space(8.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let text = RichText::new(button).color(theme.accent);
@@ -964,6 +1031,19 @@ fn option_buttons(ui: &mut Ui, options: &mut SearchOptions, theme: &Theme) -> bo
         }
     }
     changed
+}
+
+/// Where a list goes: below the line with the cursor, or above it when there is no room.
+fn beside(caret: Rect, size: egui::Vec2, screen: Rect) -> Pos2 {
+    let below = caret.bottom() + 4.0;
+    let top = if below + size.y + 30.0 < screen.bottom() {
+        below
+    } else {
+        (caret.top() - size.y - 4.0).max(screen.top())
+    };
+    let most_left = (screen.right() - size.x - 10.0).max(screen.left());
+    let left = (caret.left() - 12.0).clamp(screen.left(), most_left);
+    egui::pos2(left, top)
 }
 
 fn popup_frame(theme: &Theme) -> Frame {

@@ -6,6 +6,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    document::{Document, Place, Problem, Units},
+    document::{Document, Place, Problem, TAB_WIDTH, Units},
     server::{Incoming, Server, from_uri, to_uri},
     tools::{TOOLS, Tool},
     view::Tab,
@@ -48,18 +49,23 @@ pub enum SavedProject {
 /// A question to a server. The number comes back with its answer.
 pub type Ticket = u64;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 pub enum Question {
     Definition,
     Uses,
     Hover,
     Complete,
+    /// Holds the new name.
+    Rename(String),
+    Format,
+    Fixes,
 }
 
 pub struct Answer {
     pub ticket: Ticket,
     /// The server's own words. `None` if it couldn't answer.
     pub value: Option<Value>,
+    pub error: Option<String>,
     pub units: Units,
     pub project: Project,
 }
@@ -92,6 +98,7 @@ struct Running {
     asked: HashMap<u64, Ticket>,
     /// Whether problems have to be asked for.
     wants_asking: bool,
+    formats: bool,
     /// Grows with every change sent. One file can cause problems in another.
     edits: u64,
     /// Files whose problems were asked for, and the version of their text.
@@ -256,7 +263,8 @@ impl CodeHelp {
             .running
             .iter_mut()
             .find(|running| running.project == *project)
-            .filter(|running| running.introduced && running.state == State::Ready)?;
+            .filter(|running| running.introduced && running.state == State::Ready)
+            .filter(|running| running.formats || question != Question::Format)?;
         // The answer is only right if the server has the newest text.
         running.send_text(document, true);
         let file = running.open.get(&key(document.path.as_deref()?))?;
@@ -273,18 +281,37 @@ impl CodeHelp {
             }
             Question::Hover => "textDocument/hover",
             Question::Complete => "textDocument/completion",
+            Question::Rename(name) => {
+                params["newName"] = name.into();
+                "textDocument/rename"
+            }
+            Question::Format => {
+                let width = document.indent_width();
+                params["options"] = json!({
+                    "tabSize": width.unwrap_or(TAB_WIDTH), "insertSpaces": width.is_some(),
+                });
+                "textDocument/formatting"
+            }
+            Question::Fixes => {
+                let (range, problems) = problems_near(document, at, running.units);
+                params["range"] = range;
+                params["context"] = json!({
+                    "diagnostics": problems, "only": ["quickfix"], "triggerKind": 1,
+                });
+                "textDocument/codeAction"
+            }
         };
         let id = running.server.ask(method, params);
         Some(Self::ticket(&mut self.next_ticket, running, id))
     }
 
-    /// Asks for the rest of a suggestion, such as the import it needs.
-    pub fn resolve(&mut self, project: &Project, item: &Value) -> Option<Ticket> {
+    /// Asks for the rest of something from a list, such as the import a suggestion needs.
+    pub fn resolve(&mut self, project: &Project, method: &str, item: &Value) -> Option<Ticket> {
         let running = self
             .running
             .iter_mut()
             .find(|running| running.project == *project)?;
-        let id = running.server.ask("completionItem/resolve", item.clone());
+        let id = running.server.ask(method, item.clone());
         Some(Self::ticket(&mut self.next_ticket, running, id))
     }
 
@@ -293,6 +320,19 @@ impl CodeHelp {
         *next += 1;
         running.asked.insert(id, ticket);
         ticket
+    }
+
+    /// Uses a pretend server for a project.
+    #[cfg(test)]
+    pub fn pretend(&mut self, project: Project, server: Server) {
+        self.turn_on(project.clone());
+        self.running.push(Running::new(project, server));
+    }
+
+    /// How a project's server counts columns.
+    pub fn units(&self, project: &Project) -> Units {
+        self.running(project)
+            .map_or(Units::default(), |running| running.units)
     }
 
     pub fn take_answers(&mut self) -> Vec<Answer> {
@@ -428,6 +468,7 @@ impl Running {
             introduced: false,
             asked: HashMap::new(),
             wants_asking: false,
+            formats: false,
             edits: 0,
             checks: HashMap::new(),
         }
@@ -440,20 +481,23 @@ impl Running {
                     units,
                     triggers,
                     wants_asking,
+                    formats,
                 } => {
                     self.units = units;
                     self.wants_asking = wants_asking;
+                    self.formats = formats;
                     self.triggers = triggers;
                     self.introduced = true;
                     if !self.project.tool.reports_progress {
                         self.state = State::Ready;
                     }
                 }
-                Incoming::Answer { id, value } => {
+                Incoming::Answer { id, value, error } => {
                     if let Some(ticket) = self.asked.remove(&id) {
                         answers.push(Answer {
                             ticket,
                             value,
+                            error,
                             units: self.units,
                             project: self.project.clone(),
                         });
@@ -630,9 +674,36 @@ impl Running {
     }
 }
 
-fn is_library(file: &Path) -> bool {
+pub fn is_library(file: &Path) -> bool {
     file.iter()
         .any(|part| LIBRARIES.iter().any(|name| part == *name))
+}
+
+/// The stretch of text to find fixes for, and the problems in it. That is the problem at a
+/// position, or else the closest one on its line. Their places are brought up to date.
+fn problems_near(document: &Document, at: usize, units: Units) -> (Value, Vec<Value>) {
+    let problem = document.problem_near(at);
+    let range = problem.map_or(document.primary().range(), |problem| problem.range.clone());
+    let write = |range: &Range<usize>| {
+        let end = |at| {
+            let (line, column) = document.position_in(at, units);
+            json!({ "line": line, "character": column })
+        };
+        json!({ "start": end(range.start), "end": end(range.end) })
+    };
+    let touches =
+        |problem: &&Problem| problem.range.start <= range.end && range.start <= problem.range.end;
+    let problems = document
+        .problems
+        .iter()
+        .filter(touches)
+        .map(|problem| {
+            let mut raw = problem.raw.clone();
+            raw["range"] = write(&problem.range);
+            raw
+        })
+        .collect();
+    (write(&range), problems)
 }
 
 /// Reads a stretch of text from a server's message.
@@ -678,6 +749,7 @@ fn problem(report: &Value, units: Units) -> Option<Problem> {
         error: severity == 1,
         message: report["message"].as_str()?.trim().to_string(),
         from_save: matches!(report["source"].as_str(), Some("rustc" | "clippy")),
+        raw: report.clone(),
     })
 }
 

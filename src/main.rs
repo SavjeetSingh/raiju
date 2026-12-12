@@ -7,6 +7,7 @@
 //! - `code_help.rs` asks other programs about the code, and shows what they find
 //! - `server.rs`    runs one of those programs and talks to it
 //! - `tools.rs`     lists them, by language
+//! - `edits.rs`     reads the changes they want to make
 //! - `complete.rs`  suggestions while typing
 //! - `hover.rs`     what to show about the name under the pointer
 //! - `terminal.rs`  runs a shell, and `screen.rs` draws it
@@ -22,6 +23,7 @@ mod code_help;
 mod commands;
 mod complete;
 mod document;
+mod edits;
 mod git;
 mod hover;
 mod panels;

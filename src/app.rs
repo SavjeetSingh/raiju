@@ -27,10 +27,12 @@ use crate::{
 
 mod assist;
 pub mod files;
+pub mod repairs;
 mod terminals;
 
 use assist::{Looking, Waiting};
 use files::{Naming, What};
+use repairs::{Fixes, Tidying};
 use terminals::Terminals;
 
 const NORMAL_SIZE: f32 = 14.0;
@@ -127,6 +129,7 @@ pub struct Session {
     sidebar: Option<Sidebar>,
     /// Projects where the user turned code help on.
     code_help: Vec<SavedProject>,
+    format_on_save: bool,
     pub window: Option<(f32, f32)>,
     pub maximized: bool,
 }
@@ -141,6 +144,7 @@ impl Default for Session {
             light: false,
             sidebar: Some(Sidebar::Files),
             code_help: Vec::new(),
+            format_on_save: true,
             window: None,
             maximized: false,
         }
@@ -191,6 +195,11 @@ pub struct App {
     pub hover: Option<Hover>,
     waiting: Option<Waiting>,
     pub suggestions: Option<Suggestions>,
+    pub fixes: Option<Fixes>,
+    tidying: Vec<Tidying>,
+    format_on_save: bool,
+    /// The last change that was made to several files at once: each file and its change.
+    together: Vec<(String, u64)>,
     pub question: Option<Question>,
     pub naming: Option<Naming>,
     /// Moves something to the recycle bin. Tests swap it for something gentler.
@@ -247,6 +256,10 @@ impl App {
             hover: None,
             waiting: None,
             suggestions: None,
+            fixes: None,
+            tidying: Vec::new(),
+            format_on_save: session.format_on_save,
+            together: Vec::new(),
             wake,
             window: session.window,
             maximized: session.maximized,
@@ -317,6 +330,7 @@ impl App {
             light: self.light,
             sidebar: self.sidebar,
             code_help: self.code_help.to_save(),
+            format_on_save: self.format_on_save,
             window: self.window,
             maximized: self.maximized,
         }
@@ -585,9 +599,8 @@ impl App {
                     self.open_folder(folder);
                 }
             }
-            Command::Save => {
-                self.save(self.active, false);
-            }
+            Command::Save => self.save_tidy(self.active),
+            Command::SaveAll => self.save_all(),
             Command::SaveAs => {
                 self.save_as(self.active);
             }
@@ -624,6 +637,10 @@ impl App {
             Command::GoToDefinition => self.find_definition(),
             Command::FindUses => self.find_uses(),
             Command::Suggest => self.suggest(),
+            Command::RenameEverywhere => self.ask_new_name(),
+            Command::QuickFix => self.ask_fixes(),
+            Command::Undo => self.step_through(false),
+            Command::Redo => self.step_through(true),
             Command::GoBack => {
                 if let Some((path, line, column)) = self.visited.pop()
                     && self.open_file(&path)
@@ -633,6 +650,13 @@ impl App {
             }
             Command::NextProblem => self.next_problem(),
             Command::ToggleCodeHelp => self.toggle_code_help(),
+            Command::ToggleFormat => {
+                self.format_on_save = !self.format_on_save;
+                self.inform(match self.format_on_save {
+                    true => "Files are tidied when you save, if code help is on",
+                    false => "Files are saved just as they are",
+                });
+            }
             Command::Find => self.show_find(false),
             Command::Replace => self.show_find(true),
             Command::FindNext => self.find_next(true),
@@ -674,8 +698,6 @@ impl App {
         let comment = tab.highlighter.language.line_comment;
         let document = &mut tab.document;
         match command {
-            Command::Undo => document.undo(),
-            Command::Redo => document.redo(),
             Command::SelectAll => {
                 // Keep looking at the same place instead of jumping to the end.
                 document.select_all();
@@ -724,8 +746,11 @@ impl App {
                     return true;
                 };
                 // The list is out of date if letters arrived just before this key.
-                if in_editor && !typing && modifiers.is_none() && self.suggestion_key(*key) {
-                    return false;
+                if in_editor && !typing && modifiers.is_none() {
+                    let used = self.fix_key(*key) || self.suggestion_key(*key);
+                    if used {
+                        return false;
+                    }
                 }
                 if *key == Key::Escape && in_editor && self.find.is_some() {
                     escape = true;
