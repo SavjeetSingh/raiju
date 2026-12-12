@@ -34,6 +34,9 @@ pub enum Command {
     SearchFiles,
     ShowFiles,
     ToggleSidebar,
+    ToggleTerminal,
+    NewTerminal,
+    CloseTerminal,
     ToggleTheme,
     ZoomIn,
     ZoomOut,
@@ -127,6 +130,9 @@ pub static COMMANDS: &[Entry] = &[
     anywhere(Command::FindPrevious, "Find previous", &[on(SHIFT, Key::F3)]),
     anywhere(Command::ShowFiles, "Show files in the sidebar", &[on(CTRL_SHIFT, Key::E)]),
     anywhere(Command::ToggleSidebar, "Show or hide the sidebar", &[on(CTRL, Key::B)]),
+    anywhere(Command::ToggleTerminal, "Show or hide the terminal", &[on(CTRL, Key::Backtick)]),
+    anywhere(Command::NewTerminal, "New terminal", &[on(CTRL_SHIFT, Key::Backtick)]),
+    anywhere(Command::CloseTerminal, "Close terminal", &[]),
     anywhere(Command::ToggleTheme, "Switch theme (dark or light)", &[]),
     anywhere(Command::ZoomIn, "Bigger text", &[on(CTRL, Key::Equals), on(CTRL_SHIFT, Key::Equals), on(CTRL, Key::Plus), on(CTRL_SHIFT, Key::Plus)]),
     anywhere(Command::ZoomOut, "Smaller text", &[on(CTRL, Key::Minus)]),
@@ -159,6 +165,17 @@ pub fn for_key(key: Key, modifiers: Modifiers) -> Option<&'static Entry> {
                 && keys.modifiers.alt == modifiers.alt
         })
     })
+}
+
+/// Whether a key still belongs to Raiju while the terminal has the keyboard. Shells and
+/// the programs in them use Ctrl with a letter, and the F keys, for themselves.
+pub fn works_in_terminal(entry: &Entry, modifiers: Modifiers) -> bool {
+    use Command::{NextTab, PreviousTab, ShowCommands, ToggleTerminal, ZoomIn, ZoomOut, ZoomReset};
+    let special = matches!(
+        entry.command,
+        NextTab | PreviousTab | ShowCommands | ToggleTerminal | ZoomIn | ZoomOut | ZoomReset
+    );
+    special || (modifiers.command && modifiers.shift)
 }
 
 pub fn keys_text(entry: &Entry) -> String {

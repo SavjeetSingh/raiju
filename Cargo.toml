@@ -16,6 +16,7 @@ codegen-units = 1
 crossterm = "0.29.0"
 
 [dependencies]
+alacritty_terminal = { version = "0.26.0", default-features = false }
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts"] }
 ignore = "0.4.35"
 regex = "1.13.2"

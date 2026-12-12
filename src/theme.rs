@@ -27,6 +27,9 @@ pub struct Theme {
     pub warning: Color32,
     pub added: Color32,
     pub changed: Color32,
+    /// The 16 colours that programs in the terminal ask for by name: black, red, green,
+    /// yellow, blue, magenta, cyan and white, and then a brighter version of each.
+    pub ansi: [Color32; 16],
     comment: Color32,
     string: Color32,
     number: Color32,
@@ -60,6 +63,24 @@ pub static STORM: Theme = Theme {
     warning: rgb(0xe0a94a),
     added: rgb(0x5fa868),
     changed: rgb(0x4f86d9),
+    ansi: [
+        rgb(0x2a3242),
+        rgb(0xff7b86),
+        rgb(0x9fd49a),
+        rgb(0xffd166),
+        rgb(0x82b4ff),
+        rgb(0xc3a1f5),
+        rgb(0x7fd4d0),
+        rgb(0xc5ccd9),
+        rgb(0x66728a),
+        rgb(0xff9aa3),
+        rgb(0xb9e6b4),
+        rgb(0xffe08f),
+        rgb(0xa9ccff),
+        rgb(0xd8c0fb),
+        rgb(0xa3e8e4),
+        rgb(0xf2f5fa),
+    ],
     comment: rgb(0x6b778d),
     string: rgb(0x9fd49a),
     number: rgb(0xf2a97e),
@@ -88,6 +109,25 @@ pub static DAYLIGHT: Theme = Theme {
     warning: rgb(0xb07400),
     added: rgb(0x4ca25a),
     changed: rgb(0x3f7fd6),
+    // "White" is dark here, because programs use it for text.
+    ansi: [
+        rgb(0x262b36),
+        rgb(0xc2303f),
+        rgb(0x2b7a3d),
+        rgb(0x9a6700),
+        rgb(0x1f5fc4),
+        rgb(0x7a3fc4),
+        rgb(0x0f7373),
+        rgb(0x535b6b),
+        rgb(0x7d8594),
+        rgb(0xa81f2e),
+        rgb(0x1f6630),
+        rgb(0x7f5500),
+        rgb(0x174da3),
+        rgb(0x642fa6),
+        rgb(0x0a5c5c),
+        rgb(0x262b36),
+    ],
     comment: rgb(0x6f7785),
     string: rgb(0x2b7a3d),
     number: rgb(0xb3511d),
@@ -190,6 +230,14 @@ pub fn load_fonts(ctx: &egui::Context) {
                 .entry(family)
                 .or_default()
                 .insert(0, name.into());
+        }
+    }
+    // Signs that the others lack, such as the crosses and ticks that tools print.
+    if let Ok(data) = fs::read(folder + "seguisym.ttf") {
+        let data = Arc::new(FontData::from_owned(data));
+        fonts.font_data.insert("signs".into(), data);
+        for family in fonts.families.values_mut() {
+            family.push("signs".into());
         }
     }
     ctx.set_fonts(fonts);

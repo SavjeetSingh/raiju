@@ -9,6 +9,7 @@
 //! - `tools.rs`     lists them, by language
 //! - `complete.rs`  suggestions while typing
 //! - `hover.rs`     what to show about the name under the pointer
+//! - `terminal.rs`  runs a shell, and `screen.rs` draws it
 //! - `git.rs`       marks lines that changed since the last commit
 //! - `app.rs`       what the commands do
 //! - `view.rs`      draws the text and handles typing
@@ -24,8 +25,10 @@ mod document;
 mod git;
 mod hover;
 mod panels;
+mod screen;
 mod server;
 mod syntax;
+mod terminal;
 mod theme;
 mod tools;
 mod view;

@@ -33,6 +33,7 @@ impl App {
                 .frame(Frame::new().fill(theme.panel))
                 .show(ui, |ui| self.sidebar(ui, theme));
         }
+        self.terminal_panel(ui, theme);
         if !self.tabs.is_empty() {
             Panel::top("tabs")
                 .exact_size(34.0)
@@ -809,6 +810,17 @@ impl App {
                     if let Some(root) = project {
                         run = help_status(ui, self.code_help.status(&root), theme);
                     }
+                    let color = if self.terminals.open {
+                        theme.text
+                    } else {
+                        theme.dim
+                    };
+                    let text = RichText::new("Terminal").size(12.0).color(color);
+                    let hint = commands::keys_text(commands::entry(Command::ToggleTerminal));
+                    let button = ui.add(egui::Button::new(text).frame(false));
+                    if button.on_hover_text(hint).clicked() {
+                        run = Some(HelpClick::Run(Command::ToggleTerminal));
+                    }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         let (text, color) = self.status_text(theme);
                         let text = RichText::new(text).size(12.0).color(color);
@@ -867,6 +879,7 @@ impl App {
                 Command::OpenFile,
                 Command::NewFile,
                 Command::FindFile,
+                Command::ToggleTerminal,
                 Command::ShowCommands,
             ] {
                 let entry = commands::entry(command);

@@ -10,6 +10,9 @@
   (Shift+F12). Rust uses rust-analyzer. TypeScript, JavaScript, Python, Go and
   C/C++ need their own server too, and Raiju says how to install it.
 - **Git**: marks beside lines that changed since the last commit.
+- **Terminal** (Ctrl+`): runs PowerShell in the open folder, with tabs, the theme's
+  colours, scrollback and full-screen programs. Ctrl+click opens a file or web address
+  from the output. Ctrl+C copies when text is selected, and stops the program otherwise.
 - **Files**: right-click the file list to create, rename or delete.
 
 Code help has been tried with the real servers for Rust, TypeScript and Python.
@@ -17,10 +20,10 @@ Go and C/C++ haven't been tried yet.
 
 ## Next, most useful first
 
-1. **Terminal** inside the window.
-2. **More code help**: rename a name everywhere, format on save, quick fixes.
-3. **More Git**: see the old text of a change and undo just that change.
-4. **Word wrap**, and showing text while it is composed (Chinese, Japanese...).
+1. **More code help**: rename a name everywhere, format on save, quick fixes.
+2. **More Git**: see the old text of a change and undo just that change.
+3. **Word wrap**, and Chinese, Japanese and Korean: a font for them, and showing text
+   while it is composed.
 
 ## How the code is organised
 
@@ -33,6 +36,9 @@ Go and C/C++ haven't been tried yet.
 | `src/panels.rs` | Tabs, sidebar, find bar, pop-ups, status bar |
 | `src/app/assist.rs` | Definitions, uses, hover and suggestions |
 | `src/app/files.rs` | Creating, renaming and deleting files |
+| `src/app/terminals.rs` | The terminal panel and its tabs |
+| `src/terminal.rs` | Runs one shell and keeps its screen |
+| `src/screen.rs` | Draws that screen; handles its keys and mouse |
 | `src/code_help.rs` | Keeps language servers up to date, and asks them things |
 | `src/server.rs` | Runs one language server and talks to it |
 | `src/tools.rs` | The languages, and which server each one uses |

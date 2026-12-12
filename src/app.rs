@@ -15,10 +15,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     code_help::{CodeHelp, SavedProject, Status},
-    commands::{self, Command},
+    commands::{self, Command, works_in_terminal},
     complete::Suggestions,
     document::Document,
     hover::Hover,
+    screen::terminal_id,
     theme::{self, DAYLIGHT, STORM, Theme},
     view::{Matches, Reveal, Tab, editor_id},
     workspace::{self, Found, Search, SearchOptions, Wake, Workspace},
@@ -26,9 +27,11 @@ use crate::{
 
 mod assist;
 pub mod files;
+mod terminals;
 
 use assist::{Looking, Waiting};
 use files::{Naming, What};
+use terminals::Terminals;
 
 const NORMAL_SIZE: f32 = 14.0;
 const MOST_MATCHES: usize = 20_000;
@@ -183,6 +186,7 @@ pub struct App {
     pub matches: Matches,
     pub search: SearchPanel,
     pub code_help: CodeHelp,
+    pub terminals: Terminals,
     looking: Option<Looking>,
     pub hover: Option<Hover>,
     waiting: Option<Waiting>,
@@ -238,6 +242,7 @@ impl App {
             had_focus: true,
             title: String::new(),
             code_help: CodeHelp::new(session.code_help.clone(), wake.clone()),
+            terminals: Terminals::default(),
             looking: None,
             hover: None,
             waiting: None,
@@ -648,6 +653,9 @@ impl App {
                     None => Some(Sidebar::Files),
                 }
             }
+            Command::ToggleTerminal => self.toggle_terminal(ctx),
+            Command::NewTerminal => self.new_terminal(),
+            Command::CloseTerminal => self.close_terminal(self.terminals.active),
             Command::ToggleTheme => {
                 self.light = !self.light;
                 self.theme().apply(ctx);
@@ -699,6 +707,7 @@ impl App {
             return;
         }
         let in_editor = ctx.memory(|memory| memory.has_focus(editor_id()));
+        let in_terminal = ctx.memory(|memory| memory.has_focus(terminal_id()));
         let mut commands = Vec::new();
         let mut escape = false;
         let mut typing = false;
@@ -723,6 +732,7 @@ impl App {
                     return false;
                 }
                 match commands::for_key(*key, *modifiers) {
+                    Some(entry) if in_terminal && !works_in_terminal(entry, *modifiers) => true,
                     Some(entry) if !entry.in_text || in_editor => {
                         commands.push(entry.command);
                         false
@@ -735,6 +745,9 @@ impl App {
             self.close_find();
         }
         for command in commands {
+            if in_terminal {
+                self.terminals.left_from = Some(self.place());
+            }
             self.run(command, ctx);
         }
     }
@@ -1102,6 +1115,7 @@ impl App {
             search.update();
         }
         self.update_definition();
+        self.update_terminals(&ctx);
         self.shortcuts(&ctx);
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.changes.update(&tab.document, &self.wake);
@@ -1112,8 +1126,13 @@ impl App {
 
         let nothing_focused = ctx.memory(|memory| memory.focused().is_none());
         let covered = self.covered();
-        if (self.focus_editor || nothing_focused) && !covered {
-            ctx.memory_mut(|memory| memory.request_focus(editor_id()));
+        if !covered {
+            let free = self.focus_editor || nothing_focused;
+            if self.terminal_wants_focus(free) {
+                ctx.memory_mut(|memory| memory.request_focus(terminal_id()));
+            } else if free {
+                ctx.memory_mut(|memory| memory.request_focus(editor_id()));
+            }
         }
         self.focus_editor = false;
         self.update_title(&ctx);

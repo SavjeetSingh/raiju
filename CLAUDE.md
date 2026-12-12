@@ -15,6 +15,9 @@ If lessons resume, the code they use is in `examples/terminal` (lessons say `src
 - Code help stays off until the user turns it on for a project, because checking a
   Rust project runs its build scripts.
 - Add every command to the one table in `commands.rs`.
+- While the terminal has the keyboard, keys go to the shell. The few that Raiju keeps
+  are in `works_in_terminal` in `commands.rs`.
+- Closing a terminal, or Raiju, must stop everything that runs in it.
 - Add a language for code help in `tools.rs`.
 - Deleting a file always asks first and uses the recycle bin.
 

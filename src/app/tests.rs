@@ -11,6 +11,7 @@ struct Driver {
     clipboard: String,
     /// All text drawn in the last frame.
     drawn: String,
+    shapes: Vec<egui::Shape>,
 }
 
 const CTRL: Modifiers = Modifiers::COMMAND;
@@ -34,6 +35,7 @@ impl Driver {
             folder,
             clipboard: String::new(),
             drawn: String::new(),
+            shapes: Vec::new(),
         };
         driver.app.recycle = |path| {
             let gone = if path.is_dir() {
@@ -51,8 +53,9 @@ impl Driver {
     fn wait(&mut self, what: &str, done: &dyn Fn(&mut Driver) -> bool) {
         let began = std::time::Instant::now();
         while !done(self) {
-            let problems = &self.app.tab().unwrap().document.problems;
-            let seen = (&self.app.message, self.text(), problems);
+            let tab = self.app.tab().map(|tab| &tab.document);
+            let seen = tab.map(|document| (document.text(), &document.problems));
+            let seen = (&self.app.message, seen, &self.drawn);
             assert!(began.elapsed().as_secs() < 60, "{what}: {seen:?}");
             self.step(vec![]);
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -137,6 +140,7 @@ impl Driver {
         for shape in &output.shapes {
             collect_text(&shape.shape, &mut self.drawn);
         }
+        self.shapes = output.shapes.into_iter().map(|one| one.shape).collect();
         for command in output.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = command {
                 self.clipboard = text;
@@ -884,4 +888,210 @@ fn real_python_answers_questions() {
         library: "sorted",
     };
     try_language(&language, "main.py", "shapes.py", &[]);
+}
+
+// ---- The terminal, with a real shell ----
+
+#[cfg(windows)]
+impl Driver {
+    fn open_terminal(&mut self) {
+        let shell = std::path::Path::new("C:\\Windows\\System32\\cmd.exe");
+        self.app.terminals.program = crate::terminal::Program::new("cmd", shell, &[]);
+        self.key(CTRL, Key::Backtick);
+        self.wait("prompt", &|d| d.drawn.contains('>'));
+    }
+
+    fn enter(&mut self, command: &str) {
+        self.type_text(command);
+        self.key(Modifiers::NONE, Key::Enter);
+    }
+
+    fn terminal_focused(&self) -> bool {
+        self.ctx.memory(|memory| memory.has_focus(terminal_id()))
+    }
+
+    /// The middle of the first letter of `word`, where it was drawn last. Text that is
+    /// only that word comes first.
+    fn in_terminal(&self, word: &str) -> Pos2 {
+        fn find(shape: &egui::Shape, word: &str, exact: bool) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().find_map(|shape| find(shape, word, exact))
+                }
+                egui::Shape::Text(text) => {
+                    let shown = text.galley.text();
+                    let at = shown.find(word).filter(|_| !exact || shown == word)?;
+                    let cursor = egui::text::CCursor::new(at);
+                    let place = text.galley.pos_from_cursor(cursor);
+                    Some(text.pos + place.center().to_vec2() + vec2(3.0, 0.0))
+                }
+                _ => None,
+            }
+        }
+        let places = |exact| {
+            let shapes = self.shapes.iter();
+            shapes
+                .filter_map(|shape| find(shape, word, exact))
+                .next_back()
+        };
+        places(true).or_else(|| places(false)).unwrap()
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn run_commands_in_the_terminal() {
+    let mut d = Driver::new("terminal", &[("a.txt", "one")]);
+    d.open("a.txt");
+    d.open_terminal();
+    assert!(d.terminal_focused());
+    d.enter("echo hi-%OS%");
+    d.wait("output", &|d| d.drawn.contains("hi-Windows_NT"));
+    assert_eq!(d.text(), "one", "typing went to the terminal only");
+
+    // Files that a command makes or changes show up by themselves.
+    d.enter("echo new> made.txt & echo two> a.txt");
+    d.wait("new file", &|d| {
+        let files = &d.app.workspace.as_ref().unwrap().files;
+        files.iter().any(|file| file.ends_with("made.txt")) && d.text().starts_with("two")
+    });
+
+    // Copy a word, and then Ctrl+C means "stop" again.
+    let at = d.in_terminal("hi-Windows_NT");
+    d.click(at, Modifiers::NONE);
+    d.click(at, Modifiers::NONE);
+    d.step(vec![Event::Copy]);
+    assert_eq!(d.clipboard, "hi-Windows_NT");
+    d.enter("ping -t 127.0.0.1");
+    d.wait("ping", &|d| d.drawn.contains("TTL="));
+    d.step(vec![Event::Copy]);
+    d.wait("stopped", &|d| d.drawn.contains("Control-C"));
+    d.step(vec![Event::Paste("echo pas%OS%ted\n".into())]);
+    d.wait("pasted", &|d| d.drawn.contains("pasWindows_NTted"));
+
+    d.key(CTRL, Key::Backtick);
+    d.step(vec![]);
+    assert!(!d.app.terminals.open);
+    d.type_text("x");
+    assert!(d.text().contains('x'), "typing goes to the file again");
+    d.key(CTRL, Key::Backtick);
+    d.step(vec![]);
+    assert_eq!(d.app.terminals.list.len(), 1, "it was only hidden");
+    d.enter("exit");
+    d.wait("closed", &|d| d.app.terminals.list.is_empty());
+    assert!(!d.app.terminals.open);
+}
+
+#[cfg(windows)]
+#[test]
+fn several_terminals() {
+    let mut d = Driver::new("several", &[]);
+    d.open_terminal();
+    d.key(CTRL.plus(Modifiers::SHIFT), Key::Backtick);
+    d.wait("second", &|d| {
+        d.drawn.contains("cmd 2") && d.drawn.contains('>')
+    });
+    d.enter("echo in-%OS%");
+    d.wait("output", &|d| d.drawn.contains("in-Windows_NT"));
+    let first = d.in_terminal("cmd");
+    d.click(first, Modifiers::NONE);
+    d.step(vec![]);
+    d.step(vec![]);
+    assert_eq!(d.app.terminals.active, 0);
+    assert!(
+        !d.drawn.contains("in-Windows_NT"),
+        "each has its own screen"
+    );
+    assert!(d.terminal_focused());
+
+    // Commands leave the keyboard here, unless they go somewhere in the code.
+    let light = d.app.light;
+    d.key(Modifiers::NONE, Key::F1);
+    d.step(vec![]);
+    d.type_text("switch theme");
+    d.key(Modifiers::NONE, Key::Enter);
+    d.step(vec![]);
+    d.step(vec![]);
+    assert_ne!(d.app.light, light);
+    assert!(d.terminal_focused());
+    d.key(CTRL, Key::Equals);
+    d.step(vec![]);
+    assert!(d.terminal_focused());
+
+    d.enter("for /L %i in (1,1,60) do @echo row%i");
+    d.wait("rows", &|d| d.drawn.contains("row60"));
+    assert!(!d.drawn.contains("row9\n"));
+    let at = d.in_terminal("row60");
+    let wheel = |lines| Event::MouseWheel {
+        source: egui::MouseWheelSource::Wheel,
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, lines),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    };
+    d.step(vec![Event::PointerMoved(at)]);
+    d.step(vec![wheel(200.0)]);
+    d.settle();
+    assert!(d.drawn.contains("row1\n"), "scrolled to the top");
+    d.type_text(" ");
+    d.settle();
+    assert!(d.drawn.contains("row60"), "typing goes back to the end");
+    d.enter("exit 3");
+    d.wait("closed", &|d| d.app.terminals.list.len() == 1);
+    assert!(d.app.terminals.open);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_shell_that_fails_to_start_says_so() {
+    let mut d = Driver::new("restart", &[]);
+    let shell = std::path::Path::new("C:\\Windows\\System32\\cmd.exe");
+    let script = "/c if exist ok (cmd) else (exit 3)";
+    let words: Vec<&str> = script.split(' ').collect();
+    d.app.terminals.program = crate::terminal::Program::new("cmd", shell, &words);
+    d.key(CTRL, Key::Backtick);
+    d.wait("ended", &|d| d.drawn.contains("Ended with code 3"));
+    fs::write(d.folder.join("ok"), "").unwrap();
+    d.key(Modifiers::NONE, Key::Enter);
+    d.wait("again", &|d| {
+        !d.drawn.contains("Ended with") && d.drawn.contains('>')
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn ctrl_click_in_the_terminal_opens_the_file() {
+    let mut d = Driver::new("link", &[("src/a.txt", "one\ntwo\nthree")]);
+    d.open_terminal();
+    d.enter("echo error at src/a.txt:3:2");
+    d.wait("output", &|d| d.drawn.matches("src/a.txt:3:2").count() > 1);
+    let at = d.in_terminal("src/a.txt:3:2");
+    d.click(at, CTRL);
+    d.step(vec![]);
+    assert_eq!((d.text().as_str(), d.cursor()), ("one\ntwo\nthree", (2, 1)));
+    d.step(vec![]);
+    assert!(!d.terminal_focused(), "the file has the keyboard");
+}
+
+#[cfg(windows)]
+#[test]
+fn closing_a_terminal_stops_what_it_runs() {
+    let pings = || {
+        let script = "(Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\").CommandLine";
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).contains("127.0.0.77")
+    };
+    let mut d = Driver::new("stop", &[]);
+    d.open_terminal();
+    d.enter("ping -t 127.0.0.77");
+    d.wait("ping", &|d| d.drawn.contains("TTL="));
+    assert!(pings());
+    d.app.close_terminal(0);
+    let began = std::time::Instant::now();
+    while pings() {
+        assert!(began.elapsed().as_secs() < 20, "still running");
+    }
 }
