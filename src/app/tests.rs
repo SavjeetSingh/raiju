@@ -1493,6 +1493,43 @@ fn real_rust_analyzer_repairs_code() {
 }
 
 #[test]
+#[ignore = "slow: starts the real rust-analyzer. Run with: cargo test -- --ignored"]
+fn real_rust_analyzer_fills_the_problem_list() {
+    let toml = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let files = [
+        ("Cargo.toml", toml),
+        (
+            "src/main.rs",
+            "mod other;\n\nfn main() {\n    other::go();\n}\n",
+        ),
+        (
+            "src/other.rs",
+            "pub fn go() {\n    let n: u32 = \"text\";\n}\n",
+        ),
+    ];
+    let mut d = Driver::new("real-problems", &files);
+    d.open("src/main.rs");
+    d.app.toggle_code_help();
+    d.key(CTRL.plus(Modifiers::SHIFT), Key::M);
+    // The mistake is in a file that isn't open.
+    d.wait("a problem", &|d| d.drawn.contains("mismatched types"));
+    assert!(d.drawn.contains("other.rs"), "{}", d.drawn);
+    let found = d.app.code_help.problems();
+    let (path, at) = (found[0].0.to_path_buf(), found[0].1[0].place);
+    d.app.open_problem(&path, &at);
+    d.step(vec![]);
+    assert_eq!(d.cursor(), (1, 17));
+
+    let text = d.text();
+    let start = text.find("\"text\"").unwrap();
+    let index = d.app.active;
+    d.app.tabs[index].document.select(start, start + 6);
+    d.type_text("7");
+    d.key(CTRL, Key::S);
+    d.wait("no mistakes", &|d| !d.drawn.contains("mismatched types"));
+}
+
+#[test]
 #[ignore = "slow: needs TypeScript 7. Run with: cargo test -- --ignored"]
 fn real_typescript_repairs_code() {
     let main = "import { Square } from \"./shapes\";\n\nconst s = new Square(4);\nconsole.log(  \
