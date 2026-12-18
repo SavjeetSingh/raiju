@@ -13,7 +13,8 @@
 //! - `terminal.rs`  runs a shell, and `screen.rs` draws it
 //! - `settings.rs`  what the user chose, and their own keys
 //! - `recovery.rs`  keeps copies of unsaved text, in case of a crash
-//! - `git.rs`       marks lines that changed since the last commit
+//! - `git.rs`       marks lines that changed since the last commit, and commits
+//! - `branches.rs`  pulls, pushes and switches Git branches
 //! - `app.rs`       what the commands do
 //! - `view.rs`      draws the text and handles typing
 //! - `wrap.rs`      splits long lines into rows
@@ -22,6 +23,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod branches;
 mod code_help;
 mod commands;
 mod complete;

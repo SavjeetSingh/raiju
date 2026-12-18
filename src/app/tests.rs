@@ -1587,9 +1587,10 @@ fn unsaved_text_survives_a_crash() {
     d.app.recovery = Recovery::new(Some(home.clone()));
     let copies = |home: &Path| {
         let folders = fs::read_dir(home.join("unsaved")).into_iter().flatten();
+        // A folder may be cleaned up just after it was listed.
         let files = folders
             .flatten()
-            .flat_map(|one| fs::read_dir(one.path()).unwrap());
+            .flat_map(|one| fs::read_dir(one.path()).into_iter().flatten());
         let is_copy = |name: &str| name.ends_with(".json");
         files
             .flatten()
@@ -2134,4 +2135,230 @@ fn a_new_folder_is_one_row_to_commit() {
     };
     assert_eq!(names(&inner), ["three.txt"]);
     assert_eq!(names(&d.folder), ["fresh/"]);
+}
+
+// ---- Branches, pull and push ----
+
+impl Driver {
+    /// A project with a copy online, which is a folder here, and a second person's clone.
+    fn online(name: &str, files: &[(&str, &str)]) -> (Self, PathBuf) {
+        let mut d = Self::new(name, files);
+        d.commit_everything();
+        let who = [
+            ("user.name", "t"),
+            ("user.email", "t@t"),
+            ("commit.gpgsign", "false"),
+            ("core.autocrlf", "false"),
+        ];
+        for (key, value) in who {
+            d.git(&["config", key, value]);
+        }
+        let around = d.folder.with_file_name(format!(
+            "{}-online",
+            d.folder.file_name().unwrap().to_str().unwrap()
+        ));
+        let _ = fs::remove_dir_all(&around);
+        fs::create_dir_all(&around).unwrap();
+        let store = around.join("store.git");
+        d.git(&[
+            "init",
+            "-q",
+            "--bare",
+            "-b",
+            "main",
+            store.to_str().unwrap(),
+        ]);
+        d.git(&["remote", "add", "origin", store.to_str().unwrap()]);
+        d.key(CTRL.plus(Modifiers::SHIFT), Key::G);
+        d.wait("the panel", &|d| d.drawn.contains("On main"));
+        (d, around)
+    }
+
+    fn git_is_done(&mut self) {
+        self.wait("Git", &|d| d.app.commits.is_free());
+        self.step(vec![]);
+    }
+
+    fn said(&self) -> String {
+        let message = self.app.message.as_ref().map(|it| it.0.clone());
+        let error = self.app.commits.error.clone();
+        error.or(message).unwrap_or_default()
+    }
+}
+
+fn git_in(folder: &Path, arguments: &[&str]) -> String {
+    let output = crate::tools::quiet(Path::new("git"))
+        .current_dir(folder)
+        .args(["-c", "user.name=u", "-c", "user.email=u@u"])
+        .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn pull_and_push() {
+    let files = [("a.txt", "one\ntwo\nthree\n"), ("b.txt", "b\n")];
+    let (mut d, around) = Driver::online("pull-push", &files);
+    let (store, other) = (around.join("store.git"), around.join("other"));
+    d.open("a.txt");
+
+    d.app.pull();
+    d.git_is_done();
+    assert!(d.said().contains("main isn't online yet"), "{}", d.said());
+    d.run(Command::Push);
+    d.git_is_done();
+    assert_eq!(d.said(), "main is online now");
+    let here = git_in(&d.folder, &["rev-parse", "HEAD"]);
+    assert_eq!(git_in(&store, &["rev-parse", "main"]), here);
+    d.app.push();
+    d.git_is_done();
+    assert_eq!(d.said(), "Nothing new to push");
+
+    // Someone else adds a commit, and the open file follows.
+    git_in(&around, &["clone", "-q", "store.git", "other"]);
+    let theirs = |name: &str, text: &str| {
+        fs::write(other.join(name), text).unwrap();
+        git_in(&other, &["add", "."]);
+        git_in(&other, &["commit", "-q", "-m", "theirs"]);
+        git_in(&other, &["push", "-q"]);
+    };
+    theirs("a.txt", "ONE\ntwo\nthree\n");
+    d.type_text("x");
+    d.app.pull();
+    assert!(
+        d.said().contains("a.txt has unsaved changes"),
+        "{}",
+        d.said()
+    );
+    d.key(CTRL, Key::Z);
+    d.app.pull();
+    d.git_is_done();
+    assert_eq!(d.said(), "Pulled 1 commit");
+    assert_eq!(d.text(), "ONE\ntwo\nthree\n");
+
+    // Both have new commits, in different files.
+    theirs("c.txt", "c");
+    fs::write(d.folder.join("b.txt"), "B\n").unwrap();
+    d.git(&["commit", "-q", "-a", "-m", "mine"]);
+    d.app.push();
+    d.git_is_done();
+    assert!(d.said().contains("Pull first"), "{}", d.said());
+    d.app.pull();
+    d.git_is_done();
+    assert_eq!(d.said(), "Pulled 1 commit");
+    assert_eq!(
+        (d.on_disk("b.txt"), d.on_disk("c.txt")),
+        ("B\n".into(), "c".into())
+    );
+    d.wait("two to push", &|d| d.drawn.contains("Push 2"));
+    d.app.push();
+    d.git_is_done();
+    assert_eq!(d.said(), "Pushed 2 commits");
+
+    // The same line, so nothing happens at all.
+    git_in(&other, &["pull", "-q"]);
+    theirs("a.txt", "theirs\ntwo\nthree\n");
+    fs::write(d.folder.join("a.txt"), "mine\ntwo\nthree\n").unwrap();
+    d.git(&["commit", "-q", "-a", "-m", "mine too"]);
+    fs::write(d.folder.join("b.txt"), "not committed").unwrap();
+    let before = git_in(&d.folder, &["rev-parse", "HEAD"]);
+    d.app.pull();
+    d.git_is_done();
+    assert!(
+        d.said().contains("in a.txt. Nothing was pulled"),
+        "{}",
+        d.said()
+    );
+    assert_eq!(git_in(&d.folder, &["rev-parse", "HEAD"]), before);
+    assert_eq!(git_in(&d.folder, &["status", "--porcelain"]), "M b.txt");
+    assert_eq!(d.on_disk("a.txt"), "mine\ntwo\nthree\n");
+    assert_eq!(d.on_disk("b.txt"), "not committed");
+    fs::remove_dir_all(around).unwrap();
+}
+
+#[test]
+fn switching_branches() {
+    let files = [("a.txt", "one"), (".gitignore", "secret.txt")];
+    let (mut d, around) = Driver::online("branches", &files);
+    d.open("a.txt");
+    d.run(Command::SwitchBranch);
+    d.wait("branches", &|d| d.drawn.contains("you are here"));
+    d.type_text("my idea");
+    d.step(vec![]);
+    assert!(
+        d.drawn.contains("Make a new branch: my-idea"),
+        "{}",
+        d.drawn
+    );
+    d.key(Modifiers::NONE, Key::Enter);
+    d.git_is_done();
+    assert_eq!(d.said(), "Now on the new branch my-idea");
+    d.wait("the panel", &|d| d.drawn.contains("On my-idea"));
+
+    // Typing the sign is as good as the command.
+    d.run(Command::FindFile);
+    d.type_text("#");
+    d.wait("branches", &|d| d.drawn.contains("you are here"));
+    d.app.close_picker();
+
+    d.app.create_branch("no..good".into());
+    d.git_is_done();
+    assert!(d.said().contains("can't be called"), "{}", d.said());
+
+    d.app.tabs[0].document.select(0, 3);
+    d.type_text("two");
+    d.key(CTRL, Key::S);
+    d.git(&["commit", "-q", "-a", "-m", "idea"]);
+    d.app.push();
+    d.git_is_done();
+    let switch = |d: &mut Driver, name: &str, remote: Option<&str>| {
+        d.app.switch_branch(Branch {
+            name: name.into(),
+            remote: remote.map(Into::into),
+            current: false,
+        });
+        d.git_is_done();
+    };
+    switch(&mut d, "main", None);
+    assert_eq!(
+        (d.said().as_str(), d.text().as_str()),
+        ("Now on main", "one")
+    );
+
+    // Unsaved text, files that aren't committed and ignored ones are never written over.
+    d.type_text("x");
+    switch(&mut d, "my-idea", None);
+    assert!(d.said().contains("Save it first"), "{}", d.said());
+    d.key(CTRL, Key::S);
+    switch(&mut d, "my-idea", None);
+    assert!(d.said().contains("overwrite a.txt"), "{}", d.said());
+    assert_eq!(d.on_disk("a.txt"), d.text());
+    d.git(&["checkout", "-q", "a.txt"]);
+    d.git(&["switch", "-q", "my-idea"]);
+    fs::write(d.folder.join("secret.txt"), "theirs").unwrap();
+    d.git(&["add", "-f", "secret.txt"]);
+    d.git(&["commit", "-q", "-m", "secret"]);
+    d.git(&["switch", "-q", "main"]);
+    fs::write(d.folder.join("secret.txt"), "mine").unwrap();
+    switch(&mut d, "my-idea", None);
+    assert!(d.said().contains("secret.txt"), "{}", d.said());
+    assert_eq!(d.on_disk("secret.txt"), "mine");
+    fs::remove_file(d.folder.join("secret.txt")).unwrap();
+
+    // A branch that is only online.
+    d.git(&["branch", "-q", "-D", "my-idea"]);
+    d.run(Command::SwitchBranch);
+    d.wait("branches", &|d| d.drawn.contains("only on origin"));
+    d.app.close_picker();
+    switch(&mut d, "my-idea", Some("origin"));
+    assert_eq!(d.said(), "Now on my-idea");
+    assert_eq!(d.on_disk("a.txt"), "two");
+    d.wait("online", &|d| d.drawn.contains("On my-idea"));
+    d.app.pull();
+    d.git_is_done();
+    assert_eq!(d.said(), "Nothing new to pull");
+    fs::remove_dir_all(around).unwrap();
 }

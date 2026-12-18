@@ -223,11 +223,16 @@ pub struct ChangedFile {
 
 pub struct Status {
     pub branch: String,
+    /// Whether the branch has a copy online.
+    pub online: bool,
+    /// Commits that aren't online yet, and ones that are only there, as far as is known.
+    pub ahead: usize,
+    pub behind: usize,
     pub files: Vec<ChangedFile>,
 }
 
 /// Runs Git in a folder, and gives its output or its complaint.
-fn run(folder: &Path, arguments: &[&str], input: &str) -> Result<String, String> {
+pub fn run(folder: &Path, arguments: &[&str], input: &str) -> Result<String, String> {
     let mut child = quiet(Path::new("git"))
         .current_dir(folder)
         // File names are names here, never patterns. The other setting could start a
@@ -235,6 +240,8 @@ fn run(folder: &Path, arguments: &[&str], input: &str) -> Result<String, String>
         .args(["--literal-pathspecs", "-c", "core.fsmonitor=false"])
         .args(arguments)
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Some of its complaints are recognized by their words.
+        .env("LANGUAGE", "en")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -293,11 +300,19 @@ pub fn status(folder: &Path) -> Result<Status, String> {
 
 fn read_status(text: &str, prefix: &str) -> Status {
     let mut branch = String::new();
+    let (mut online, mut ahead, mut behind) = (false, 0, 0);
     let mut files = Vec::new();
     for entry in text.split('\0') {
         if let Some(name) = entry.strip_prefix("## ") {
             let name = name.strip_prefix("No commits yet on ").unwrap_or(name);
-            let name = name.split("...").next().unwrap_or(name);
+            let (name, there) = name.split_once("...").unwrap_or((name, ""));
+            online = !there.is_empty() && !there.ends_with("[gone]");
+            let counts = there.split_once(" [").map_or("", |(_, counts)| counts);
+            for part in counts.trim_end_matches(']').split(", ") {
+                let number = |name| part.strip_prefix(name)?.parse().ok();
+                ahead = number("ahead ").unwrap_or(ahead);
+                behind = number("behind ").unwrap_or(behind);
+            }
             branch = match name {
                 "HEAD (no branch)" => "no branch".into(),
                 name => name.into(),
@@ -323,7 +338,13 @@ fn read_status(text: &str, prefix: &str) -> Status {
     }
     files.sort_by(|a, b| a.name.cmp(&b.name));
     files.dedup_by(|a, b| a.name == b.name);
-    Status { branch, files }
+    Status {
+        branch,
+        online,
+        ahead,
+        behind,
+        files,
+    }
 }
 
 /// Commits these files as they are on disk. Others stay as they are, also when they were
@@ -378,6 +399,21 @@ mod tests {
     fn marks(hunks: &[Hunk]) -> Vec<(Range<usize>, Change)> {
         let mark = |hunk: &Hunk| (hunk.new.clone(), hunk.change);
         hunks.iter().map(mark).collect()
+    }
+
+    #[test]
+    fn reads_how_far_the_online_copy_is() {
+        let read = |text| {
+            let it = read_status(text, "");
+            (it.branch, it.online, it.ahead, it.behind)
+        };
+        let main = || "main".to_string();
+        assert_eq!(read("## main"), (main(), false, 0, 0));
+        assert_eq!(read("## main...origin/main"), (main(), true, 0, 0));
+        let both = read("## main...origin/main [ahead 2, behind 13]");
+        assert_eq!(both, (main(), true, 2, 13));
+        assert_eq!(read("## main...o/main [behind 1]"), (main(), true, 0, 1));
+        assert_eq!(read("## main...o/main [gone]"), (main(), false, 0, 0));
     }
 
     #[test]

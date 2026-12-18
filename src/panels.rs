@@ -657,7 +657,7 @@ impl App {
                     ui.set_width(width);
                     let input = ui.add(
                         TextEdit::singleline(&mut picker.query)
-                            .hint_text("File name.   > commands   : line   @ symbol")
+                            .hint_text("File name.   > commands   : line   @ symbol   # branch")
                             .margin(vec2(10.0, 8.0))
                             .desired_width(f32::INFINITY),
                     );
@@ -672,7 +672,11 @@ impl App {
                         ui.label(RichText::new("  Nothing matches").color(theme.dim));
                     }
                     let tallest = (screen.height() - 160.0).clamp(ROW, 420.0);
-                    ScrollArea::vertical().max_height(tallest).show(ui, |ui| {
+                    // The list can grow while it is open, as when branches arrive.
+                    let list = ScrollArea::vertical()
+                        .max_height(tallest)
+                        .min_scrolled_height(tallest);
+                    list.show(ui, |ui| {
                         for (index, item) in picker.items.iter().enumerate() {
                             let size = vec2(ui.available_width(), 26.0);
                             let (rect, response) = ui.allocate_exact_size(size, Sense::click());

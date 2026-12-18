@@ -14,7 +14,8 @@
   "Turn tidying on save on or off" is in the command list. Ctrl+Alt+S saves every file.
 - **Git**: marks beside lines that changed since the last commit. Click a mark, or press
   Alt+F3, to see the old text and put it back. The Git panel (Ctrl+Shift+G) lists the
-  changed files and commits the ticked ones. A new folder is one row.
+  changed files and commits the ticked ones. A new folder is one row. It also pulls,
+  pushes, and switches or makes branches. A pull that can't be done in full changes nothing.
 - **Run and test** (F5, Shift+F5): for Rust, Go, npm and Python projects, in the terminal.
 - **Problems** (Ctrl+Shift+M): every mistake that code help found, by file.
 - **Replace in all files** (Ctrl+Shift+H): changes open tabs only, so you save when ready.
@@ -35,7 +36,8 @@ Go and C/C++ haven't been tried yet.
 
 1. **Chinese, Japanese and Korean**: a font for them, and showing text while it is
    composed.
-2. **More Git**: push, pull and switching branches.
+2. **An installer**, with a Start menu entry and "Open with Raiju" for files.
+3. **Choosing between two versions** in Raiju, when a pull finds the same lines changed.
 
 ## How the code is organised
 
@@ -48,7 +50,7 @@ Go and C/C++ haven't been tried yet.
 | `src/panels.rs` | Tabs, sidebar, find bar, pop-ups, status bar |
 | `src/app/assist.rs` | Definitions, uses, hover and suggestions |
 | `src/app/repairs.rs` | Renaming everywhere, tidying on save and quick fixes |
-| `src/app/commits.rs` | The Git panel, and the old text of one change |
+| `src/app/commits.rs` | The Git panel, the list of branches, and the old text of one change |
 | `src/app/sides.rs` | Two files side by side |
 | `src/app/running.rs` | Running and testing the project |
 | `src/app/options.rs` | The settings window |
@@ -66,6 +68,7 @@ Go and C/C++ haven't been tried yet.
 | `src/settings.rs` | What you chose in the settings window, and its file |
 | `src/recovery.rs` | Copies of unsaved text, in case Raiju crashes |
 | `src/wrap.rs` | Where long lines continue on the next row |
+| `src/branches.rs` | Git branches, pull and push |
 | `src/commands.rs` | The list of commands and their keys |
 | `src/syntax.rs` | Syntax colours |
 | `src/workspace.rs` | Listing and searching a folder |

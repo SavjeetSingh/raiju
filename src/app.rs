@@ -14,6 +14,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    branches::Branch,
     code_help::{CodeHelp, SavedProject, Status},
     commands::{self, Command, works_in_terminal},
     complete::Suggestions,
@@ -37,7 +38,8 @@ mod sides;
 mod terminals;
 
 use assist::{Looking, Waiting};
-use commits::{Commits, count_of};
+use commits::Commits;
+pub use commits::count_of;
 use files::{Naming, What};
 use options::Options;
 use repairs::{Fixes, Ready, Tidying, save_hint};
@@ -82,6 +84,8 @@ pub enum PickerAction {
     Open(PathBuf),
     Run(Command),
     Line(usize),
+    Branch(Branch),
+    NewBranch(String),
     Nothing,
 }
 
@@ -810,6 +814,9 @@ impl App {
                 self.sidebar = Some(Sidebar::Git);
             }
             Command::ShowProblems => self.sidebar = Some(Sidebar::Problems),
+            Command::Pull => self.pull(),
+            Command::Push => self.push(),
+            Command::SwitchBranch => self.pick_branch(),
             Command::NextChange => self.next_change(),
             Command::ShowChange => self.show_change(),
             Command::UndoChange => self.undo_change(),
@@ -943,6 +950,7 @@ impl App {
     // ---- The pop-up list ----
 
     fn show_picker(&mut self, query: &str) {
+        self.forget_branches();
         self.picker = Some(Picker {
             query: query.into(),
             ..Default::default()
@@ -955,6 +963,9 @@ impl App {
         let Some(mut picker) = self.picker.take() else {
             return;
         };
+        if picker.query.starts_with('#') {
+            self.look_for_branches();
+        }
         let files = self.workspace.as_ref().map_or(0, |space| space.files.len());
         let key = (picker.query.clone(), files);
         if picker.made_for.as_ref() != Some(&key) {
@@ -1014,6 +1025,9 @@ impl App {
                 })
                 .collect();
         }
+        if let Some(query) = query.strip_prefix('#') {
+            return self.branch_items(query);
+        }
         let Some(workspace) = &self.workspace else {
             return hint("Open a folder to find files, or type > for commands");
         };
@@ -1044,6 +1058,8 @@ impl App {
                 self.remember_place();
                 self.go_to(line, 0, 0);
             }
+            PickerAction::Branch(branch) => self.switch_branch(branch),
+            PickerAction::NewBranch(name) => self.create_branch(name),
             PickerAction::Nothing => {}
         }
     }

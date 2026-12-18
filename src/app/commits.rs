@@ -10,9 +10,18 @@ use eframe::egui::{
 
 use super::*;
 use crate::{
+    branches,
     git::{self, Change, Kind, Status as Repository},
     panels::{ROW, beside, popup_frame},
 };
+
+#[derive(Clone, Copy, PartialEq)]
+enum Job {
+    Commit,
+    Pull,
+    Push,
+    Switch,
+}
 
 /// The Git panel.
 #[derive(Default)]
@@ -25,8 +34,18 @@ pub struct Commits {
     /// Files that stay out of the next commit.
     left_out: HashSet<String>,
     pub message: String,
-    committing: Option<(String, Receiver<Result<(), String>>)>,
+    working: Option<(Job, Receiver<Result<String, String>>)>,
+    /// What the pop-up list shows after `#`.
+    pub branches: Option<Result<Vec<Branch>, String>>,
+    listing: Option<Receiver<Result<Vec<Branch>, String>>>,
     pub error: Option<String>,
+}
+
+impl Commits {
+    #[cfg(test)]
+    pub fn is_free(&self) -> bool {
+        self.working.is_none()
+    }
 }
 
 impl App {
@@ -41,39 +60,53 @@ impl App {
         if let Some(status) = git::finished(&mut commits.asking) {
             commits.status = Some(status.unwrap_or_else(|| Err("Git didn't answer".into())));
         }
-        let committed = commits.committing.take().and_then(|(count, receiver)| {
+        if let Some(branches) = git::finished(&mut commits.listing) {
+            commits.branches = Some(branches.unwrap_or_else(|| Err("Git didn't answer".into())));
+            if let Some(picker) = &mut self.picker {
+                picker.made_for = None;
+            }
+        }
+        if let Some((job, receiver)) = self.commits.working.take() {
             let mut receiver = Some(receiver);
             let result = git::finished(&mut receiver);
-            commits.committing = receiver.map(|receiver| (count.clone(), receiver));
-            Some((count, result?))
-        });
-        match committed {
-            Some((count, Some(Ok(())))) => {
-                self.commits.message.clear();
-                self.commits.left_out.clear();
-                for tab in &mut self.tabs {
-                    tab.changes.refresh();
-                }
-                self.inform(format!("Committed {count}"));
-                self.commits.outdated = true;
+            self.commits.working = receiver.map(|receiver| (job, receiver));
+            if let Some(result) = result {
+                self.job_done(
+                    job,
+                    result.unwrap_or_else(|| Err("Git didn't answer".into())),
+                );
             }
-            Some((_, failed)) => {
-                let reason = failed.and_then(Result::err);
-                self.commits.error = Some(reason.unwrap_or_else(|| "Git didn't answer".into()));
-                self.commits.outdated = true;
-            }
-            None => {}
         }
         let open = self.sidebar == Some(Sidebar::Git);
         let commits = &mut self.commits;
         let wanted = commits.outdated || commits.status.is_none();
         if let Some(workspace) = self.workspace.as_ref().filter(|_| open && wanted)
             && commits.asking.is_none()
-            && commits.committing.is_none()
+            && commits.working.is_none()
         {
             commits.outdated = false;
             let root = workspace.root.clone();
             commits.asking = Some(git::in_background(&self.wake, move || git::status(&root)));
+        }
+    }
+
+    fn job_done(&mut self, job: Job, result: Result<String, String>) {
+        // Loads the files that Git changed. A tab with unsaved text is left alone, and asks
+        // when it is saved.
+        self.message = None;
+        self.check_disk();
+        match result {
+            Ok(note) => {
+                if job == Job::Commit {
+                    self.commits.message.clear();
+                    self.commits.left_out.clear();
+                }
+                // A file that can't be loaded is more important.
+                if !matches!(self.message, Some((_, true))) {
+                    self.inform(note);
+                }
+            }
+            Err(reason) => self.git_failed(reason),
         }
     }
 
@@ -92,7 +125,7 @@ impl App {
             .filter(|it| !left_out.contains(&it.name));
         let files: Vec<git::ChangedFile> = wanted.cloned().collect();
         let message = self.commits.message.trim().to_string();
-        if files.is_empty() || message.is_empty() || self.commits.committing.is_some() {
+        if files.is_empty() || message.is_empty() || self.commits.working.is_some() {
             return;
         }
         // What is on screen would not be what is committed.
@@ -114,8 +147,155 @@ impl App {
         }
         self.commits.error = None;
         let count = count_of(files.len(), what(files.iter()));
-        let work = move || git::commit(&root, &files, &message);
-        self.commits.committing = Some((count, git::in_background(&self.wake, work)));
+        self.start(Job::Commit, move || {
+            git::commit(&root, &files, &message).map(|()| format!("Committed {count}"))
+        });
+    }
+
+    fn start(&mut self, job: Job, work: impl FnOnce() -> Result<String, String> + Send + 'static) {
+        self.commits.error = None;
+        self.commits.working = Some((job, git::in_background(&self.wake, work)));
+    }
+
+    /// Shows what went wrong, also when the panel is closed.
+    fn git_failed(&mut self, reason: String) {
+        if self.sidebar == Some(Sidebar::Git) {
+            self.commits.error = Some(reason);
+        } else {
+            self.fail(reason.lines().next().unwrap_or_default());
+        }
+    }
+
+    /// The open folder, unless Git is busy with it.
+    fn free_folder(&mut self) -> Option<PathBuf> {
+        let Some(workspace) = &self.workspace else {
+            self.fail("Open a folder first");
+            return None;
+        };
+        if self.commits.working.is_some() {
+            self.inform("Git is still busy");
+            return None;
+        }
+        Some(workspace.root.clone())
+    }
+
+    /// Git is about to change files. Text that isn't saved would end up on top of them.
+    fn all_is_saved(&mut self) -> bool {
+        let Some(index) = self.unsaved().first().copied() else {
+            return true;
+        };
+        let name = self.tabs[index].title();
+        self.git_failed(format!("{name} has unsaved changes. Save it first"));
+        false
+    }
+
+    pub(super) fn pull(&mut self) {
+        if let Some(root) = self.free_folder()
+            && self.all_is_saved()
+        {
+            self.start(Job::Pull, move || branches::pull(&root));
+        }
+    }
+
+    pub(super) fn push(&mut self) {
+        if let Some(root) = self.free_folder() {
+            self.start(Job::Push, move || branches::push(&root));
+        }
+    }
+
+    pub(super) fn switch_branch(&mut self, to: Branch) {
+        if let Some(root) = self.free_folder()
+            && self.all_is_saved()
+        {
+            self.start(Job::Switch, move || branches::switch(&root, &to));
+        }
+    }
+
+    /// The files stay as they are, so unsaved text is no problem.
+    pub(super) fn create_branch(&mut self, name: String) {
+        if let Some(root) = self.free_folder() {
+            self.start(Job::Switch, move || branches::create(&root, &name));
+        }
+    }
+
+    /// Opens the pop-up list with branches.
+    pub(super) fn pick_branch(&mut self) {
+        match self.workspace {
+            Some(_) => self.show_picker("#"),
+            None => self.fail("Open a folder first"),
+        }
+    }
+
+    /// Forgets the list, so that it is made again when it is needed.
+    pub(super) fn forget_branches(&mut self) {
+        self.commits.branches = None;
+        self.commits.listing = None;
+    }
+
+    pub(super) fn look_for_branches(&mut self) {
+        let commits = &mut self.commits;
+        if commits.branches.is_some() || commits.listing.is_some() {
+            return;
+        }
+        match &self.workspace {
+            Some(workspace) => {
+                let root = workspace.root.clone();
+                let work = move || branches::list(&root);
+                commits.listing = Some(git::in_background(&self.wake, work));
+            }
+            None => commits.branches = Some(Err("Open a folder first".into())),
+        }
+    }
+
+    /// What the pop-up list shows for branches.
+    pub(super) fn branch_items(&self, query: &str) -> Vec<PickerItem> {
+        let item = |label: String, detail: &str, action| PickerItem {
+            label,
+            detail: detail.into(),
+            action,
+        };
+        let branches = match &self.commits.branches {
+            Some(Ok(branches)) => branches,
+            Some(Err(reason)) => {
+                let reason = reason.lines().next().unwrap_or_default();
+                return vec![item(reason.into(), "", PickerAction::Nothing)];
+            }
+            None => {
+                return vec![item(
+                    "Looking for branches…".into(),
+                    "",
+                    PickerAction::Nothing,
+                )];
+            }
+        };
+        let names: Vec<&str> = branches.iter().map(|it| it.name.as_str()).collect();
+        let found = workspace::fuzzy_find(query, &names, 500);
+        let (current, others): (Vec<&Branch>, Vec<&Branch>) = found
+            .into_iter()
+            .map(|index| &branches[index])
+            .partition(|it| it.current);
+        let mut items: Vec<PickerItem> = others
+            .into_iter()
+            .map(|it| {
+                let detail = match &it.remote {
+                    Some(remote) => format!("only on {remote}"),
+                    None => String::new(),
+                };
+                item(it.name.clone(), &detail, PickerAction::Branch(it.clone()))
+            })
+            .collect();
+        let here = |it: &Branch| item(it.name.clone(), "you are here", PickerAction::Nothing);
+        items.extend(current.into_iter().map(here));
+        // Git doesn't allow spaces in a name.
+        let name = query.split_whitespace().collect::<Vec<_>>().join("-");
+        if name.is_empty() {
+            let hint = "Type a name to make a new branch".into();
+            items.push(item(hint, "", PickerAction::Nothing));
+        } else if !names.contains(&name.as_str()) {
+            let label = format!("Make a new branch: {name}");
+            items.push(item(label, "starts here", PickerAction::NewBranch(name)));
+        }
+        items
     }
 
     pub fn git_panel(&mut self, ui: &mut Ui, theme: &Theme) {
@@ -135,12 +315,46 @@ impl App {
         let is_wanted = |it: &&git::ChangedFile| !left_out.contains(&it.name);
         let wanted = status.files.iter().filter(is_wanted).count();
         let kind = what(status.files.iter().filter(is_wanted));
-        let busy = self.commits.committing.is_some();
+        let job = self.commits.working.as_ref().map(|(job, _)| *job);
+        let busy = job.is_some();
         let mut commit = false;
+        let mut press = None;
         Frame::new()
             .inner_margin(Margin::symmetric(10, 2))
             .show(ui, |ui| {
-                ui.label(RichText::new(format!("On {}", status.branch)).color(theme.dim));
+                let text = match job {
+                    Some(Job::Switch) => "Switching…".into(),
+                    _ => format!("On {}", status.branch),
+                };
+                let button = egui::Button::new(text).truncate();
+                let branch = ui.add_enabled(!busy, button);
+                if branch.on_hover_text("Switch to another branch").clicked() {
+                    press = Some(Command::SwitchBranch);
+                }
+                ui.horizontal(|ui| {
+                    let with = |name: &str, count| match count {
+                        0 => name.to_string(),
+                        _ => format!("{name} {count}"),
+                    };
+                    let text = match job {
+                        Some(Job::Pull) => "Pulling…".into(),
+                        _ => with("Pull", status.behind),
+                    };
+                    let button = ui.add_enabled(!busy && status.online, egui::Button::new(text));
+                    let button = button.on_hover_text("Get new commits from online");
+                    let hint = "This branch isn't online yet";
+                    if button.on_disabled_hover_text(hint).clicked() {
+                        press = Some(Command::Pull);
+                    }
+                    let text = match job {
+                        Some(Job::Push) => "Pushing…".into(),
+                        _ => with("Push", status.ahead),
+                    };
+                    let button = ui.add_enabled(!busy, egui::Button::new(text));
+                    if button.on_hover_text("Put your commits online").clicked() {
+                        press = Some(Command::Push);
+                    }
+                });
                 ui.add(
                     TextEdit::multiline(&mut self.commits.message)
                         .id(Id::unique("commit_message"))
@@ -150,10 +364,10 @@ impl App {
                         .desired_width(f32::INFINITY),
                 );
                 let ready = wanted > 0 && !busy && !self.commits.message.trim().is_empty();
-                let text = match (busy, wanted) {
-                    (true, _) => "Committing…".into(),
-                    (false, 0) => "Commit".into(),
-                    (false, _) => format!("Commit {}", count_of(wanted, kind)),
+                let text = match (job, wanted) {
+                    (Some(Job::Commit), _) => "Committing…".into(),
+                    (_, 0) => "Commit".into(),
+                    _ => format!("Commit {}", count_of(wanted, kind)),
                 };
                 commit = ui.add_enabled(ready, egui::Button::new(text)).clicked();
                 if let Some(error) = &self.commits.error {
@@ -235,6 +449,12 @@ impl App {
         }
         if commit {
             self.commit();
+        }
+        match press {
+            Some(Command::Pull) => self.pull(),
+            Some(Command::Push) => self.push(),
+            Some(_) => self.pick_branch(),
+            None => {}
         }
     }
 
