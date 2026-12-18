@@ -15,12 +15,13 @@ use crate::{
     code_help::Status,
     commands::{self, Command},
     complete::Item,
+    document::{Place, Problem},
     theme::Theme,
     view,
     workspace::{Found, SearchOptions, read_folder},
 };
 
-const ROW: f32 = 24.0;
+pub const ROW: f32 = 24.0;
 
 impl App {
     pub fn draw(&mut self, ui: &mut Ui) {
@@ -51,29 +52,27 @@ impl App {
                     .show(ui, |ui| self.find_bar(ui, theme));
             }
         }
-        CentralPanel::default()
-            .frame(Frame::new().fill(theme.editor))
-            .show(ui, |ui| match self.tabs.get_mut(self.active) {
-                Some(tab) => {
-                    // The list of suggestions has the screen to itself.
-                    let about = match (&self.hover, &self.suggestions) {
-                        (Some(hover), None) if self.fixes.is_none() => hover.pieces.as_slice(),
-                        _ => &[],
-                    };
-                    view::show(ui, tab, &self.matches, about, theme, self.size);
-                }
-                None => self.welcome(ui, theme),
-            });
+        if self.tabs.is_empty() {
+            CentralPanel::default()
+                .frame(Frame::new().fill(theme.editor))
+                .show(ui, |ui| self.welcome(ui, theme));
+        } else {
+            self.editors(ui, theme);
+        }
         self.suggestions(ui, theme);
         self.fix_list(ui, theme);
+        self.change_box(ui, theme);
         self.picker(ui, theme);
         self.name_box(ui, theme);
+        self.options_window(ui, theme);
         self.question(ui, theme);
     }
 
     // ---- Tabs ----
 
     fn tab_bar(&mut self, ui: &mut Ui, theme: &Theme) {
+        self.run_buttons(ui, theme);
+        let other = self.other_side();
         let mut activate = None;
         let mut close = None;
         ScrollArea::horizontal()
@@ -98,6 +97,8 @@ impl App {
                             painter.rect_filled(rect, 0.0, theme.editor);
                             let line = Rect::from_min_size(rect.min, vec2(rect.width(), 2.0));
                             painter.rect_filled(line, 0.0, theme.accent);
+                        } else if Some(index) == other {
+                            painter.rect_filled(rect, 0.0, theme.editor);
                         }
                         let at =
                             egui::pos2(rect.left() + 14.0, rect.center().y - title.size().y / 2.0);
@@ -138,13 +139,54 @@ impl App {
         }
     }
 
+    /// Runs or tests the project, at the right end of the tabs.
+    fn run_buttons(&mut self, ui: &mut Ui, theme: &Theme) {
+        let Some(runner) = self.runner() else { return };
+        let buttons = [
+            (Command::Test, "Test", runner.test.clone()),
+            (Command::Run, "Run", runner.run.clone()),
+        ];
+        let mut run = None;
+        Panel::right("run_buttons")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(124.0)
+            .frame(Frame::new().fill(theme.panel))
+            .show(ui, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(8.0);
+                    for (command, name, action) in buttons {
+                        let Some(action) = action else { continue };
+                        let text = RichText::new(name).color(theme.dim);
+                        let button = egui::Button::new(text).fill(theme.raised);
+                        let keys = commands::keys_text(commands::entry(command));
+                        let hint = format!("{action}   {keys}");
+                        if ui.add(button).on_hover_text(hint).clicked() {
+                            run = Some(command);
+                        }
+                    }
+                });
+            });
+        if let Some(command) = run {
+            let ctx = ui.ctx().clone();
+            self.run(command, &ctx);
+        }
+    }
+
     // ---- Sidebar ----
 
     fn sidebar(&mut self, ui: &mut Ui, theme: &Theme) {
         ui.add_space(5.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            for (side, name) in [(Sidebar::Files, "Files"), (Sidebar::Search, "Search")] {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 1.0;
+            ui.spacing_mut().button_padding.x = 7.0;
+            ui.add_space(6.0);
+            for (side, name) in [
+                (Sidebar::Files, "Files"),
+                (Sidebar::Search, "Search"),
+                (Sidebar::Git, "Git"),
+                (Sidebar::Problems, "Problems"),
+            ] {
                 let chosen = self.sidebar == Some(side);
                 let color = if chosen { theme.text } else { theme.dim };
                 let label = ui.add(
@@ -158,6 +200,7 @@ impl App {
                 );
                 if label.clicked() {
                     self.sidebar = Some(side);
+                    self.repository_changed();
                     self.search.take_focus = side == Sidebar::Search;
                 }
             }
@@ -165,6 +208,8 @@ impl App {
         ui.add_space(4.0);
         match self.sidebar {
             Some(Sidebar::Search) => self.search_panel(ui, theme),
+            Some(Sidebar::Git) => self.git_panel(ui, theme),
+            Some(Sidebar::Problems) => self.problem_list(ui, theme),
             _ => self.file_tree(ui, theme),
         }
     }
@@ -187,6 +232,7 @@ impl App {
         let current = self.tab().and_then(|tab| tab.document.path.clone());
         let mut toggle = None;
         let mut open = None;
+        let mut beside = None;
         let mut action = None;
         // Behind the rows, for a right-click on the space that is left.
         let root = workspace.root.clone();
@@ -248,6 +294,10 @@ impl App {
                             new_menu(ui, folder, &mut action);
                             ui.separator();
                         }
+                        if !*is_folder && ui.button("Open to the side").clicked() {
+                            beside = Some(path.clone());
+                            ui.close();
+                        }
                         if ui.button("Rename…").clicked() {
                             action = Some(TreeAction::Name(What::Rename(path.clone())));
                             ui.close();
@@ -276,6 +326,9 @@ impl App {
         if let Some(path) = open {
             self.open_file(&path);
         }
+        if let Some(path) = beside {
+            self.open_beside(&path);
+        }
         match action {
             Some(TreeAction::Name(what)) => self.ask_name(what),
             Some(TreeAction::Delete(path)) => self.ask_delete(path),
@@ -285,6 +338,7 @@ impl App {
 
     fn search_panel(&mut self, ui: &mut Ui, theme: &Theme) {
         let mut changed = false;
+        let mut replace = false;
         Frame::new()
             .inner_margin(Margin::symmetric(10, 2))
             .show(ui, |ui| {
@@ -298,7 +352,30 @@ impl App {
                     input.request_focus();
                 }
                 changed |= input.changed();
-                ui.horizontal(|ui| changed |= option_buttons(ui, &mut self.search.options, theme));
+                let replacing = &mut self.search.replacing;
+                ui.horizontal(|ui| {
+                    changed |= option_buttons(ui, &mut self.search.options, theme);
+                    let color = if *replacing { theme.accent } else { theme.dim };
+                    let text = RichText::new("Replace").color(color);
+                    let button = egui::Button::new(text).selected(*replacing);
+                    if ui.add(button).clicked() {
+                        *replacing = !*replacing;
+                    }
+                });
+                if *replacing {
+                    ui.add(
+                        TextEdit::singleline(&mut self.search.replacement)
+                            .hint_text("Replace with")
+                            .margin(vec2(8.0, 5.0))
+                            .desired_width(f32::INFINITY),
+                    );
+                    let found = self.search.search.as_ref();
+                    let ready = self.search.pattern.is_some()
+                        && found.is_some_and(|it| !it.running && !it.found.is_empty());
+                    let hint = "The changed files open as tabs. Nothing is written until you save.";
+                    let button = ui.add_enabled(ready, egui::Button::new("Replace all"));
+                    replace = button.on_hover_text(hint).clicked();
+                }
                 let status = match (&self.search.error, &self.search.search) {
                     (Some(error), _) => error.clone(),
                     (None, Some(search)) if search.running => "Searching…".into(),
@@ -313,6 +390,9 @@ impl App {
             });
         if changed {
             self.start_search();
+        }
+        if replace {
+            self.replace_in_files();
         }
 
         let Some(search) = &self.search.search else {
@@ -379,6 +459,82 @@ impl App {
         {
             self.open_found(&search.found[index]);
             self.search.search = Some(search);
+        }
+    }
+
+    /// Every problem that code help found, by file.
+    fn problem_list(&mut self, ui: &mut Ui, theme: &Theme) {
+        enum Row {
+            File(String),
+            Problem(PathBuf, Place, bool, String),
+        }
+        let mut rows = Vec::new();
+        for (path, problems) in self.code_help.problems() {
+            let name = match &self.workspace {
+                Some(space) => space.relative(path),
+                None => name_of(path),
+            };
+            rows.push(Row::File(name));
+            let mut sorted: Vec<&Problem> = problems.iter().collect();
+            sorted.sort_by_key(|problem| (!problem.error, problem.place));
+            rows.extend(sorted.into_iter().map(|problem| {
+                let text = problem.message.lines().next().unwrap_or_default();
+                Row::Problem(path.into(), problem.place, problem.error, text.into())
+            }));
+        }
+        if rows.is_empty() {
+            let status = self
+                .project()
+                .map(|project| self.code_help.status(&project));
+            let text = match &status {
+                None => "Open a file in a project that code help supports",
+                Some(Status::Off) => "Code help is off, so nothing looks for problems",
+                Some(Status::Loading) => "Reading the project…",
+                Some(Status::Failed(reason)) => reason,
+                Some(Status::Ready { .. }) => "No problems",
+            };
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| ui.label(RichText::new(text).color(theme.dim)));
+            return;
+        }
+        let mut open = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ScrollArea::vertical()
+            .auto_shrink(false)
+            .show_rows(ui, ROW, rows.len(), |ui, shown| {
+                for row in &rows[shown] {
+                    let size = vec2(ui.available_width(), ROW);
+                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                    let clip = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                    let left = rect.left_center();
+                    let font = FontId::proportional(12.5);
+                    match row {
+                        Row::File(name) => {
+                            let at = left + vec2(10.0, 0.0);
+                            clip.text(at, Align2::LEFT_CENTER, name, font, theme.accent);
+                        }
+                        Row::Problem(path, place, error, text) => {
+                            if response.hovered() {
+                                clip.rect_filled(rect, 0.0, theme.current_line);
+                            }
+                            let color = view::problem_color(*error, theme);
+                            clip.circle_filled(left + vec2(16.0, 0.0), 3.0, color);
+                            let text = format!("{}  {text}", place.line + 1);
+                            let at = left + vec2(26.0, 0.0);
+                            clip.text(at, Align2::LEFT_CENTER, text, font, theme.dim);
+                            if response.clicked() {
+                                open = Some((path.clone(), *place));
+                            }
+                        }
+                    }
+                    if let Row::Problem(.., text) = row {
+                        response.on_hover_text(text);
+                    }
+                }
+            });
+        if let Some((path, place)) = open {
+            self.open_problem(&path, &place);
         }
     }
 
@@ -770,6 +926,7 @@ impl App {
             return;
         };
         let deleting = matches!(question, Question::Delete(_));
+        let asking_later = matches!(question, Question::BringBack(_));
         let name = |index: usize| {
             self.tabs
                 .get(index)
@@ -803,6 +960,25 @@ impl App {
                 "Keep my version",
                 "Load the other version",
             ),
+            Question::Run(_) => {
+                let unsaved = self.unsaved().into_iter().map(name);
+                let unsaved: Vec<String> = unsaved.collect();
+                (
+                    "Save your changes first?".into(),
+                    format!(
+                        "Only saved changes take part. Not saved yet: {}",
+                        unsaved.join(", ")
+                    ),
+                    "Save and go on",
+                    "Go on without saving",
+                )
+            }
+            Question::BringBack(names) => (
+                "Bring back your unsaved text?".into(),
+                format!("Raiju stopped before this was saved: {}", names.join(", ")),
+                "Bring it back",
+                "Throw it away",
+            ),
             Question::Delete(path) => {
                 let text = if path.is_dir() {
                     "The folder and everything in it go to the recycle bin."
@@ -835,12 +1011,12 @@ impl App {
                     if !discard.is_empty() && ui.button(discard).clicked() {
                         answer = Some(Answer::Discard);
                     }
-                    let cancel = ui.button("Cancel");
+                    let cancel = ui.button(if asking_later { "Later" } else { "Cancel" });
                     if cancel.clicked() {
                         answer = Some(Answer::Cancel);
                     }
-                    if ui.memory(|memory| memory.focused().is_none_or(|id| id == view::editor_id()))
-                    {
+                    let editor = self.editor();
+                    if ui.memory(|memory| memory.focused().is_none_or(|id| id == editor)) {
                         // A stray Enter should never delete anything.
                         let first = if deleting { &cancel } else { &save_button };
                         first.request_focus();
@@ -1034,7 +1210,7 @@ fn option_buttons(ui: &mut Ui, options: &mut SearchOptions, theme: &Theme) -> bo
 }
 
 /// Where a list goes: below the line with the cursor, or above it when there is no room.
-fn beside(caret: Rect, size: egui::Vec2, screen: Rect) -> Pos2 {
+pub fn beside(caret: Rect, size: egui::Vec2, screen: Rect) -> Pos2 {
     let below = caret.bottom() + 4.0;
     let top = if below + size.y + 30.0 < screen.bottom() {
         below
@@ -1046,7 +1222,7 @@ fn beside(caret: Rect, size: egui::Vec2, screen: Rect) -> Pos2 {
     egui::pos2(left, top)
 }
 
-fn popup_frame(theme: &Theme) -> Frame {
+pub fn popup_frame(theme: &Theme) -> Frame {
     Frame::new()
         .fill(theme.raised)
         .stroke(Stroke::new(1.0, theme.border))
@@ -1081,7 +1257,7 @@ fn select_all_text(ui: &Ui, id: Id, text: &str) {
     state.store(ui.ctx(), id);
 }
 
-fn draw_cross(ui: &Ui, rect: Rect, theme: &Theme, hovered: bool) {
+pub fn draw_cross(ui: &Ui, rect: Rect, theme: &Theme, hovered: bool) {
     let painter = ui.painter();
     if hovered {
         painter.rect_filled(rect, 4.0, theme.border);

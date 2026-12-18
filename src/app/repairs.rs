@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::*;
+use super::{commits::count_of, *};
 use crate::{
     code_help::{Answer as Reply, Project, Question as Ask, Ticket, is_library},
     document::Selection,
@@ -20,6 +20,9 @@ const CHANGED: &str = "The code changed in the meantime. Try again";
 /// The open files and their revisions when a question was asked. The answer only fits
 /// the same text.
 pub type Texts = HashMap<String, u64>;
+
+/// A change that fits: the tab or the newly opened document, and what to replace.
+pub type Ready = (Option<usize>, Option<Document>, Vec<(Range<usize>, String)>);
 
 /// A file that is saved once its tidy text arrives.
 pub struct Tidying {
@@ -121,6 +124,12 @@ impl App {
             ready.push((index, opened, places));
         }
 
+        Ok(self.change_together(ready))
+    }
+
+    /// Makes changes that were checked already. Each file comes with its tab, or with its
+    /// text if it isn't open yet. Returns how many places and files changed.
+    pub(super) fn change_together(&mut self, ready: Vec<Ready>) -> (usize, usize) {
         let files = ready.len();
         let mut count = 0;
         self.together.clear();
@@ -136,7 +145,7 @@ impl App {
                 self.together.push((path_key(path), document.last_change()));
             }
         }
-        Ok((count, files))
+        (count, files)
     }
 
     /// Undoes or redoes one step. Changes that were made together in several files go
@@ -228,7 +237,7 @@ impl App {
             Ok((places, files)) => {
                 let name = self.naming.take().map(|it| it.text).unwrap_or_default();
                 self.focus_editor = true;
-                let places = count(places, "place");
+                let places = count_of(places, "place");
                 self.inform(match files {
                     1 => format!("Renamed {word} to {} in {places}", name.trim()),
                     _ => format!(
@@ -486,14 +495,7 @@ fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or_default().trim().to_string()
 }
 
-fn count(number: usize, name: &str) -> String {
-    match number {
-        1 => format!("1 {name}"),
-        _ => format!("{number} {name}s"),
-    }
-}
-
-fn save_hint() -> String {
+pub(super) fn save_hint() -> String {
     let keys = commands::keys_text(commands::entry(Command::SaveAll));
     format!("{keys} saves them all")
 }

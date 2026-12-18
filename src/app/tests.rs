@@ -1541,3 +1541,560 @@ fn real_python_renames() {
         "it can't tidy, so nothing waits"
     );
 }
+
+#[test]
+fn unsaved_text_survives_a_crash() {
+    let files = [("a.txt", "one\r\ntwo\r\n"), ("b.txt", "b")];
+    let mut d = Driver::new("crash", &files);
+    let home = d.folder.join(".git/home");
+    d.app.recovery = Recovery::new(Some(home.clone()));
+    let copies = |home: &Path| {
+        let folders = fs::read_dir(home.join("unsaved")).into_iter().flatten();
+        let files = folders
+            .flatten()
+            .flat_map(|one| fs::read_dir(one.path()).unwrap());
+        let is_copy = |name: &str| name.ends_with(".json");
+        files
+            .flatten()
+            .filter(|file| is_copy(&file.file_name().to_string_lossy()))
+            .count()
+    };
+    d.open("b.txt");
+    d.type_text("saved ");
+    d.open("a.txt");
+    d.type_text("new ");
+    let ctx = d.ctx.clone();
+    d.app.run(Command::NewFile, &ctx);
+    d.step(vec![]);
+    d.type_text("no name");
+    d.wait("copied", &|_| copies(&home) == 3);
+    d.app.activate(0);
+    d.key(CTRL, Key::S);
+    d.wait("no longer needed", &|_| copies(&home) == 2);
+
+    let again = |d: &mut Driver| {
+        // Dropping the app without closing it is as good as a crash.
+        let paths = vec![d.folder.clone()];
+        d.app = App::new(&d.ctx, Session::default(), paths);
+        d.app.recovery = Recovery::new(Some(home.clone()));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        d.app.look_for_leftovers();
+        d.step(vec![]);
+        d.step(vec![]);
+    };
+    // While the first still runs, its text is nobody else's business.
+    assert!(Recovery::new(Some(home.clone())).find().is_empty());
+    again(&mut d);
+    assert!(d.drawn.contains("Raiju stopped before"), "{}", d.drawn);
+    d.app.answer(Answer::Cancel);
+    again(&mut d);
+    d.app.answer(Answer::Save);
+    d.step(vec![]);
+    let texts: Vec<String> = d.app.tabs.iter().map(|tab| tab.document.text()).collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts.contains(&"new one\ntwo\n".into()), "{texts:?}");
+    assert!(texts.contains(&"no name".into()), "{texts:?}");
+    d.settle();
+    again(&mut d);
+    assert!(
+        d.app.question.is_some(),
+        "a second crash loses nothing either"
+    );
+    d.app.answer(Answer::Save);
+
+    // It is saved the way it was, unless another program got there first.
+    d.open("a.txt");
+    d.key(CTRL, Key::S);
+    assert_eq!(d.on_disk("a.txt"), "new one\r\ntwo\r\n");
+    d.type_text("x");
+    d.wait("copied", &|_| copies(&home) == 2);
+    fs::write(d.folder.join("a.txt"), "theirs").unwrap();
+    again(&mut d);
+    d.app.answer(Answer::Save);
+    d.open("a.txt");
+    d.key(CTRL, Key::S);
+    assert!(matches!(d.app.question, Some(Question::Conflict(_))));
+    assert_eq!(d.on_disk("a.txt"), "theirs");
+    d.app.question = None;
+
+    d.app.recovery.finish();
+    assert_eq!(copies(&home), 0, "nothing stays after closing normally");
+    again(&mut d);
+    assert!(d.app.question.is_none());
+}
+
+/// Sizes of a letter and a row, and the place of a letter when the sidebar is closed.
+impl Driver {
+    fn cell(&mut self) -> (f32, f32) {
+        let font = egui::FontId::monospace(self.app.size);
+        self.ctx.fonts_mut(|f| {
+            let row = (f.row_height(&font) * 1.3).round();
+            (f.glyph_width(&font, '0'), row)
+        })
+    }
+
+    fn at(&mut self, row: f32, column: f32) -> Pos2 {
+        let (letter, height) = self.cell();
+        pos2((6.0 + column) * letter + 1.0, 34.0 + (row + 0.5) * height)
+    }
+
+    fn git(&self, arguments: &[&str]) {
+        let output = crate::tools::quiet(Path::new("git"))
+            .current_dir(&self.folder)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    fn run(&mut self, command: Command) {
+        let ctx = self.ctx.clone();
+        self.app.run(command, &ctx);
+        self.step(vec![]);
+        self.step(vec![]);
+    }
+
+    fn commit_everything(&mut self) {
+        fs::remove_dir_all(self.folder.join(".git")).unwrap();
+        self.git(&["init", "-q", "-b", "main"]);
+        self.git(&["add", "."]);
+        self.git(&["commit", "-q", "-m", "first"]);
+        self.app.check_disk();
+    }
+}
+
+#[test]
+fn wrapped_lines_can_be_read_and_edited() {
+    let long = "word ".repeat(60);
+    let text = format!("short\n    {long}\nlast");
+    let mut d = Driver::new("wrap", &[("a.txt", &text)]);
+    d.app.sidebar = None;
+    d.open("a.txt");
+    d.key(Modifiers::ALT, Key::Z);
+    d.step(vec![]);
+    assert!(d.app.settings.wrap);
+    d.key(CTRL, Key::Home);
+    let down = |d: &mut Driver| {
+        d.key(Modifiers::NONE, Key::ArrowDown);
+        d.cursor()
+    };
+    assert_eq!(down(&mut d), (1, 0));
+    let mut places = vec![];
+    loop {
+        let (line, column) = down(&mut d);
+        if line == 2 {
+            break;
+        }
+        places.push(column);
+    }
+    assert!(places.len() >= 2, "one step for each row: {places:?}");
+    assert!(places.windows(2).all(|pair| pair[0] < pair[1]));
+    d.key(Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(
+        d.cursor(),
+        (1, *places.last().unwrap()),
+        "and the same back"
+    );
+
+    // Clicking on the second row reaches the text that is there, after its indent.
+    let at = d.at(2.0, 4.0);
+    d.click(at, Modifiers::NONE);
+    assert_eq!(d.cursor(), (1, places[0]));
+    d.type_text("X");
+    let line = d.text().lines().nth(1).unwrap().to_string();
+    assert_eq!(&line[places[0]..places[0] + 5], "Xword");
+    let caret = d.app.tab().unwrap().caret.unwrap();
+    assert!((caret.center().y - at.y).abs() < 2.0, "{caret:?} {at:?}");
+    d.key(CTRL, Key::A);
+    d.key(CTRL, Key::End);
+    assert_eq!(d.cursor(), (2, 4));
+}
+
+#[test]
+fn wrapping_huge_files_and_lines_stays_fast() {
+    let big = "let value = compute(1, \"two\"); // note\n".repeat(300_000);
+    let long = format!("{}\n", "var a=1;".repeat(250_000));
+    let mut d = Driver::new("huge-wrap", &[("big.rs", &big), ("long.js", &long)]);
+    d.app.settings.wrap = true;
+    for file in ["big.rs", "long.js"] {
+        d.open(file);
+        d.key(CTRL, Key::End);
+        d.settle();
+        d.key(Modifiers::NONE, Key::ArrowUp);
+        d.key(Modifiers::NONE, Key::End);
+        let start = std::time::Instant::now();
+        d.type_text("abcdefghij");
+        d.key(Modifiers::NONE, Key::PageUp);
+        let each = start.elapsed() / 12;
+        println!("{file}: {each:?} per key");
+        assert!(each.as_millis() < 100, "{file}: {each:?} per key");
+        assert!(d.text().ends_with("abcdefghij\n"));
+    }
+}
+
+#[test]
+fn folding_hides_blocks_but_never_an_edit() {
+    let code = "fn a() {\n    one\n\n    two\n}\nfn b() {\n    three\n}\n";
+    let mut d = Driver::new("fold", &[("a.rs", code)]);
+    d.app.sidebar = None;
+    d.open("a.rs");
+    d.app.go_to(1, 2, 0);
+    d.key(CTRL.plus(Modifiers::SHIFT), Key::OpenBracket);
+    d.step(vec![]);
+    assert!(
+        !d.drawn.contains("one") && d.drawn.contains("three"),
+        "{}",
+        d.drawn
+    );
+    assert_eq!(d.cursor(), (0, 8), "the cursor stays in view");
+    d.key(Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(d.cursor().0, 4, "hidden lines are skipped");
+    let third_row = d.at(2.0, 0.0);
+    d.click(third_row, Modifiers::NONE);
+    assert_eq!(d.cursor(), (5, 0));
+    d.type_text("// ");
+    d.step(vec![]);
+    assert!(!d.drawn.contains("one"), "editing below changes nothing");
+
+    // Going to a hidden line shows it, and so does changing it.
+    d.app.go_to(3, 4, 0);
+    d.step(vec![]);
+    assert!(d.drawn.contains("two"));
+    let arrow = d.at(0.0, -0.5);
+    d.click(arrow, Modifiers::NONE);
+    d.step(vec![]);
+    assert!(!d.drawn.contains("two"));
+    let document = &mut d.app.tabs[0].document;
+    let at = document.offset(1, 4);
+    document.replace_ranges(vec![(at..at + 3, "uno".into())]);
+    d.step(vec![]);
+    assert!(d.drawn.contains("uno"));
+
+    d.run(Command::FoldAll);
+    assert!(!d.drawn.contains("uno") && !d.drawn.contains("three"));
+    let dots = d.at(0.0, 9.5);
+    d.click(dots, Modifiers::NONE);
+    d.step(vec![]);
+    assert!(d.drawn.contains("uno"), "clicking the dots opens it");
+    d.run(Command::UnfoldAll);
+    assert!(d.drawn.contains("three"));
+}
+
+#[test]
+fn two_files_side_by_side() {
+    let files = [("a.txt", "aaa"), ("b.txt", "bbb"), ("c.txt", "ccc")];
+    let mut d = Driver::new("sides", &files);
+    d.app.sidebar = None;
+    d.open("a.txt");
+    d.key(CTRL, Key::Backslash);
+    assert!(d.app.other_side().is_none(), "that takes two files");
+    d.open("b.txt");
+    d.key(CTRL, Key::Backslash);
+    d.step(vec![]);
+    assert!(d.drawn.contains("aaa") && d.drawn.contains("bbb"));
+    // b is on the left, a on the right. One click both goes there and puts the cursor.
+    let (letter, row) = d.cell();
+    let right = pos2(500.0 + 8.0 * letter, 34.0 + 24.0 + 0.5 * row);
+    d.click(right, Modifiers::NONE);
+    d.step(vec![]);
+    assert_eq!(d.app.tab().unwrap().title(), "a.txt");
+    d.type_text("X");
+    assert!(d.text().contains('X') && d.text() != "Xaaa", "{}", d.text());
+    d.open("c.txt");
+    assert!(d.drawn.contains("ccc") && d.drawn.contains("bbb"));
+    assert!(!d.drawn.contains("aa\n"));
+    d.key(Modifiers::NONE, Key::F6);
+    d.step(vec![]);
+    d.type_text("Y");
+    assert_eq!(d.text(), "Ybbb");
+
+    // Closing a file never shows the other one twice.
+    d.key(CTRL, Key::Z);
+    d.key(CTRL, Key::W);
+    d.step(vec![]);
+    let other = d.app.other_side().unwrap();
+    assert_ne!(other, d.app.active);
+    assert_eq!(d.app.tabs.len(), 2);
+    d.app.drop_tab(other);
+    d.step(vec![]);
+    assert!(d.app.other_side().is_none());
+    d.type_text("Z");
+    assert!(d.text().contains('Z'), "typing still works");
+}
+
+#[test]
+fn replacing_in_all_files_is_one_step_and_writes_nothing() {
+    let files = [
+        ("a.txt", "cat\r\nCat dog\r\n"),
+        ("b/c.txt", "a cat"),
+        ("d.txt", "dog"),
+        ("e.txt", "x"),
+    ];
+    let mut d = Driver::new("replace-all", &files);
+    d.open("e.txt");
+    d.type_text("cat ");
+    d.key(CTRL.plus(Modifiers::SHIFT), Key::H);
+    d.step(vec![]);
+    d.type_text("cat");
+    d.settle();
+    d.app.search.replacement = "cow".into();
+    d.app.replace_in_files();
+    d.step(vec![]);
+    let texts = |d: &Driver| -> Vec<String> {
+        let mut all: Vec<String> = d.app.tabs.iter().map(|tab| tab.document.text()).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(texts(&d), ["a cow", "cow\ncow dog\n", "cow x"]);
+    assert_eq!(d.on_disk("b/c.txt"), "a cat");
+    d.app.step_through(false);
+    assert_eq!(texts(&d), ["a cat", "cat\nCat dog\n", "cat x"]);
+    d.app.step_through(true);
+    d.key(CTRL.plus(Modifiers::ALT), Key::S);
+    assert_eq!(d.on_disk("a.txt"), "cow\r\ncow dog\r\n");
+
+    // A list of something else, such as the uses of a name, has nothing to replace.
+    d.app.search.search = None;
+    d.app.replace_in_files();
+    assert!(d.app.message.as_ref().unwrap().1);
+}
+
+#[test]
+fn seeing_and_undoing_one_change() {
+    let mut d = Driver::new("change", &[("a.txt", "one\ntwo\nthree\nfour\n")]);
+    d.app.sidebar = None;
+    d.commit_everything();
+    d.open("a.txt");
+    d.app.go_to(1, 0, 3);
+    d.type_text("2");
+    d.app.go_to(3, 0, 0);
+    d.key(CTRL.plus(Modifiers::SHIFT), Key::K);
+    d.wait("marks", &|d| d.app.tabs[0].changes.marks.len() == 2);
+    let mark = d.at(1.0, -1.4);
+    d.click(mark, Modifiers::NONE);
+    d.step(vec![]);
+    d.step(vec![]);
+    assert!(d.drawn.contains("In the last commit"), "{}", d.drawn);
+    assert!(d.drawn.contains("two\n"));
+    d.key(Modifiers::NONE, Key::Escape);
+    d.step(vec![]);
+    assert!(!d.drawn.contains("In the last commit"));
+
+    d.key(CTRL, Key::Home);
+    d.key(Modifiers::ALT, Key::F3);
+    assert_eq!(d.cursor().0, 1);
+    d.app.undo_change();
+    assert_eq!(d.text(), "one\ntwo\nthree\n");
+    d.wait("marks", &|d| d.app.tabs[0].changes.marks.len() == 1);
+    d.step(vec![]);
+    d.key(Modifiers::ALT, Key::F3);
+    d.step(vec![]);
+    assert!(d.drawn.contains("Deleted since"), "{}", d.drawn);
+    d.run(Command::UndoChange);
+    assert_eq!(d.text(), "one\ntwo\nthree\nfour\n");
+    d.key(CTRL, Key::Z);
+    assert_eq!(d.text(), "one\ntwo\nthree\n");
+}
+
+#[test]
+fn committing_from_the_sidebar() {
+    let mut d = Driver::new("commit", &[("a.txt", "a"), ("b.txt", "b")]);
+    d.commit_everything();
+    d.git(&["config", "user.name", "t"]);
+    d.git(&["config", "user.email", "t@t"]);
+    d.git(&["config", "commit.gpgsign", "false"]);
+    d.open("a.txt");
+    d.type_text("new ");
+    d.key(CTRL, Key::S);
+    fs::write(d.folder.join("c.txt"), "c").unwrap();
+    d.key(CTRL.plus(Modifiers::SHIFT), Key::G);
+    d.wait("changes", &|d| d.drawn.contains("Commit 2 files"));
+    assert!(d.drawn.contains("On main") && d.drawn.contains("c.txt"));
+    d.app.commit();
+    assert!(
+        d.app.commits.error.is_none(),
+        "without a message, nothing happens"
+    );
+    d.app.commits.message = "second".into();
+
+    d.type_text("more ");
+    d.app.commit();
+    let error = d.app.commits.error.clone().unwrap();
+    assert!(error.contains("a.txt has unsaved changes"), "{error}");
+    d.key(CTRL, Key::S);
+    d.wait("saved", &|d| !d.app.tabs[0].document.is_dirty());
+    d.app.commit();
+    d.wait("committed", &|d| d.drawn.contains("Nothing changed"));
+    assert!(d.app.commits.message.is_empty());
+    let status = crate::git::status(&d.folder).unwrap();
+    assert!(status.files.is_empty());
+}
+
+#[test]
+fn changing_settings_and_shortcuts() {
+    let mut d = Driver::new("settings", &[("a.txt", "a\tb")]);
+    d.open("a.txt");
+    d.key(CTRL, Key::Comma);
+    d.step(vec![]);
+    d.step(vec![]);
+    assert!(d.drawn.contains("Keyboard shortcuts"), "{}", d.drawn);
+    d.type_text("x");
+    assert_eq!(d.text(), "a\tb", "the text is out of reach meanwhile");
+    d.key(Modifiers::NONE, Key::Escape);
+    d.step(vec![]);
+    d.type_text("x");
+    assert_eq!(d.text(), "xa\tb");
+
+    let keys = egui::KeyboardShortcut::new(CTRL, Key::J);
+    d.app.settings.assign(Command::Save, keys);
+    let ctx = d.ctx.clone();
+    d.app.apply_settings(&ctx);
+    d.key(CTRL, Key::S);
+    assert_eq!(d.on_disk("a.txt"), "a\tb");
+    d.key(CTRL, Key::J);
+    assert_eq!(d.on_disk("a.txt"), "xa\tb");
+}
+
+#[cfg(windows)]
+#[test]
+fn running_the_project_asks_about_unsaved_files() {
+    let files = [
+        (
+            "package.json",
+            r#"{"scripts": {"start": "x", "test": "y"}}"#,
+        ),
+        ("a.js", "1"),
+    ];
+    let mut d = Driver::new("run", &files);
+    let shell = std::path::Path::new("C:\\Windows\\System32\\cmd.exe");
+    d.app.terminals.program =
+        crate::terminal::Program::new("cmd", shell, &["/k", "doskey npm=echo ran $*"]);
+    d.open("a.js");
+    assert!(d.drawn.contains("Run") && d.drawn.contains("Test"));
+    d.type_text("2");
+    d.key(Modifiers::NONE, Key::F5);
+    assert_eq!(d.app.question, Some(Question::Run(false)));
+    d.app.answer(Answer::Save);
+    assert_eq!(d.on_disk("a.js"), "21");
+    d.wait("run", &|d| d.drawn.contains("npm run start"));
+    assert!(!d.terminal_focused(), "the keyboard stays with the code");
+    d.key(Modifiers::SHIFT, Key::F5);
+    d.wait("test", &|d| d.drawn.contains("npm test"));
+    assert_eq!(d.app.terminals.list.len(), 1, "it uses the same terminal");
+    d.app.terminals.list[0].type_text("mine");
+    d.key(Modifiers::NONE, Key::F5);
+    d.wait("run again", &|d| d.app.terminals.list.len() == 2);
+}
+
+#[test]
+fn every_problem_is_listed() {
+    let mut d = Driver::new("problem-list", &[("a.rs", "x")]);
+    d.open("a.rs");
+    d.key(CTRL.plus(Modifiers::SHIFT), Key::M);
+    d.step(vec![]);
+    assert!(d.drawn.contains("Open a file in a project") || d.drawn.contains("Code help is off"));
+}
+
+#[test]
+fn the_problem_list_goes_to_a_problem() {
+    let files = [
+        ("Cargo.toml", ""),
+        ("a.rs", "one\ntwo\nthree"),
+        ("b.rs", "first\nsecond"),
+    ];
+    let mut d = Driver::new("problem-jump", &files);
+    d.open("a.rs");
+    let fake = d.pretend();
+    d.key(CTRL.plus(Modifiers::SHIFT), Key::M);
+    let say = |d: &mut Driver, file: &str, line: u64, level: u64, messages: &[&str]| {
+        let one = |message: &&str| {
+            json!({ "severity": level, "message": message, "range": {
+                "start": { "line": line, "character": 1 }, "end": { "line": line, "character": 3 },
+            }})
+        };
+        let list: Vec<Value> = messages.iter().map(one).collect();
+        let uri = to_uri(&d.folder.join(file));
+        let notice = Incoming::Notice {
+            method: "textDocument/publishDiagnostics".into(),
+            params: json!({ "uri": uri, "diagnostics": list }),
+        };
+        fake.say.send(notice).unwrap();
+        d.step(vec![]);
+        d.step(vec![]);
+    };
+    say(&mut d, "a.rs", 2, 2, &["is never used"]);
+    say(&mut d, "b.rs", 1, 1, &["does not exist"]);
+    assert!(d.drawn.contains("is never used"), "{}", d.drawn);
+    assert!(d.drawn.contains("does not exist"), "also in a closed file");
+
+    let place = |d: &Driver, file: &str| {
+        let path = workspace::path_key(&d.folder.join(file));
+        let problems = d.app.code_help.problems();
+        let mut found = problems
+            .iter()
+            .filter(|it| workspace::path_key(it.0) == path);
+        let (path, problems) = found.next().unwrap();
+        (path.to_path_buf(), problems[0].place)
+    };
+    let (path, at) = place(&d, "b.rs");
+    d.app.open_problem(&path, &at);
+    d.step(vec![]);
+    assert_eq!((d.text().as_str(), d.cursor()), ("first\nsecond", (1, 1)));
+
+    // Lines added above since then don't lead it astray.
+    d.open("a.rs");
+    d.app.tabs[d.app.active].document.select(0, 0);
+    d.key(Modifiers::NONE, Key::Enter);
+    let (path, at) = place(&d, "a.rs");
+    d.app.open_problem(&path, &at);
+    d.step(vec![]);
+    assert_eq!(d.cursor(), (3, 1));
+
+    say(&mut d, "a.rs", 0, 1, &[]);
+    say(&mut d, "b.rs", 0, 1, &[]);
+    // The text typed above is sent after a short pause, and old marks stay until then.
+    d.wait("cleared", &|d| !d.drawn.contains("is never used"));
+    assert!(d.drawn.contains("No problems"), "{}", d.drawn);
+}
+
+#[test]
+fn a_new_folder_is_one_row_to_commit() {
+    let mut d = Driver::new("commit-folder", &[("a.txt", "a")]);
+    d.commit_everything();
+    d.git(&["config", "user.name", "t"]);
+    d.git(&["config", "user.email", "t@t"]);
+    d.git(&["config", "commit.gpgsign", "false"]);
+    std::fs::create_dir_all(d.folder.join("new/deep")).unwrap();
+    std::fs::write(d.folder.join("new/one.txt"), "1").unwrap();
+    std::fs::write(d.folder.join("new/deep/two.txt"), "2").unwrap();
+    d.key(CTRL.plus(Modifiers::SHIFT), Key::G);
+    d.wait("the folder", &|d| d.drawn.contains("new/"));
+    assert!(
+        !d.drawn.contains("one.txt") && d.drawn.contains("Commit 1 item"),
+        "{}",
+        d.drawn
+    );
+
+    // A file inside it that isn't saved holds the commit back.
+    d.open("new/one.txt");
+    d.type_text("x");
+    d.app.commits.message = "second".into();
+    d.app.commit();
+    assert!(d.app.commits.error.clone().unwrap().contains("one.txt"));
+    d.key(CTRL, Key::S);
+    d.app.commit();
+    d.wait("committed", &|d| d.drawn.contains("Nothing changed"));
+
+    // When the open folder itself is new, its files are listed.
+    let inner = d.folder.join("fresh");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(inner.join("three.txt"), "3").unwrap();
+    let names = |folder: &Path| -> Vec<String> {
+        let files = crate::git::status(folder).unwrap().files;
+        files.into_iter().map(|file| file.name).collect()
+    };
+    assert_eq!(names(&inner), ["three.txt"]);
+    assert_eq!(names(&d.folder), ["fresh/"]);
+}

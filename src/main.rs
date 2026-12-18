@@ -11,9 +11,12 @@
 //! - `complete.rs`  suggestions while typing
 //! - `hover.rs`     what to show about the name under the pointer
 //! - `terminal.rs`  runs a shell, and `screen.rs` draws it
+//! - `settings.rs`  what the user chose, and their own keys
+//! - `recovery.rs`  keeps copies of unsaved text, in case of a crash
 //! - `git.rs`       marks lines that changed since the last commit
 //! - `app.rs`       what the commands do
 //! - `view.rs`      draws the text and handles typing
+//! - `wrap.rs`      splits long lines into rows
 //! - `panels.rs`    draws everything around the text
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -27,14 +30,17 @@ mod edits;
 mod git;
 mod hover;
 mod panels;
+mod recovery;
 mod screen;
 mod server;
+mod settings;
 mod syntax;
 mod terminal;
 mod theme;
 mod tools;
 mod view;
 mod workspace;
+mod wrap;
 
 use std::path::PathBuf;
 

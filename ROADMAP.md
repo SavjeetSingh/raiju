@@ -12,7 +12,17 @@
 - **Repairs**, also part of code help: rename a name everywhere (F2), quick fixes for an
   underlined mistake (Ctrl+.), and tidying the code on save. Python's server can't tidy.
   "Turn tidying on save on or off" is in the command list. Ctrl+Alt+S saves every file.
-- **Git**: marks beside lines that changed since the last commit.
+- **Git**: marks beside lines that changed since the last commit. Click a mark, or press
+  Alt+F3, to see the old text and put it back. The Git panel (Ctrl+Shift+G) lists the
+  changed files and commits the ticked ones. A new folder is one row.
+- **Run and test** (F5, Shift+F5): for Rust, Go, npm and Python projects, in the terminal.
+- **Problems** (Ctrl+Shift+M): every mistake that code help found, by file.
+- **Replace in all files** (Ctrl+Shift+H): changes open tabs only, so you save when ready.
+- **Two files side by side** (Ctrl+\; F6 goes to the other side).
+- **Word wrap** (Alt+Z) and **folding** (Ctrl+Shift+[, or the arrows beside the lines).
+- **Crash recovery**: unsaved text is copied to Raiju's own folder while you type, and
+  offered back if Raiju didn't close normally.
+- **Settings** (Ctrl+,): look, font, tab size, word wrap and keyboard shortcuts.
 - **Terminal** (Ctrl+`): runs PowerShell in the open folder, with tabs, the theme's
   colours, scrollback and full-screen programs. Ctrl+click opens a file or web address
   from the output. Ctrl+C copies when text is selected, and stops the program otherwise.
@@ -23,9 +33,9 @@ Go and C/C++ haven't been tried yet.
 
 ## Next, most useful first
 
-1. **More Git**: see the old text of a change and undo just that change.
-2. **Word wrap**, and Chinese, Japanese and Korean: a font for them, and showing text
-   while it is composed.
+1. **Chinese, Japanese and Korean**: a font for them, and showing text while it is
+   composed.
+2. **More Git**: push, pull and switching branches.
 
 ## How the code is organised
 
@@ -38,6 +48,10 @@ Go and C/C++ haven't been tried yet.
 | `src/panels.rs` | Tabs, sidebar, find bar, pop-ups, status bar |
 | `src/app/assist.rs` | Definitions, uses, hover and suggestions |
 | `src/app/repairs.rs` | Renaming everywhere, tidying on save and quick fixes |
+| `src/app/commits.rs` | The Git panel, and the old text of one change |
+| `src/app/sides.rs` | Two files side by side |
+| `src/app/running.rs` | Running and testing the project |
+| `src/app/options.rs` | The settings window |
 | `src/app/files.rs` | Creating, renaming and deleting files |
 | `src/app/terminals.rs` | The terminal panel and its tabs |
 | `src/terminal.rs` | Runs one shell and keeps its screen |
@@ -48,7 +62,10 @@ Go and C/C++ haven't been tried yet.
 | `src/edits.rs` | Reads the changes a server wants to make |
 | `src/complete.rs` | The list of suggestions |
 | `src/hover.rs` | Types and documentation for the name under the pointer |
-| `src/git.rs` | Lines that changed since the last commit |
+| `src/git.rs` | Asks Git what changed since the last commit, and commits |
+| `src/settings.rs` | What you chose in the settings window, and its file |
+| `src/recovery.rs` | Copies of unsaved text, in case Raiju crashes |
+| `src/wrap.rs` | Where long lines continue on the next row |
 | `src/commands.rs` | The list of commands and their keys |
 | `src/syntax.rs` | Syntax colours |
 | `src/workspace.rs` | Listing and searching a folder |

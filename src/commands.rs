@@ -1,6 +1,8 @@
 //! Every command, its name, and its keys. The command palette, the shortcuts and the
 //! welcome screen all read this one table.
 
+use std::{cell::RefCell, collections::BTreeMap};
+
 use eframe::egui::{Key, KeyboardShortcut, Modifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +20,9 @@ pub enum Command {
     NextTab,
     PreviousTab,
     Quit,
+    Run,
+    Test,
+    Settings,
     FindFile,
     ShowCommands,
     GoToLine,
@@ -36,7 +41,19 @@ pub enum Command {
     FindNext,
     FindPrevious,
     SearchFiles,
+    ReplaceInFiles,
     ShowFiles,
+    ShowGit,
+    ShowProblems,
+    NextChange,
+    ShowChange,
+    UndoChange,
+    SideBySide,
+    OtherSide,
+    ToggleWrap,
+    ToggleFold,
+    FoldAll,
+    UnfoldAll,
     ToggleSidebar,
     ToggleTerminal,
     NewTerminal,
@@ -109,6 +126,7 @@ pub static COMMANDS: &[Entry] = &[
     anywhere(Command::FindFile, "Go to file", &[on(CTRL, Key::P)]),
     anywhere(Command::ShowCommands, "Show all commands", &[on(CTRL_SHIFT, Key::P), on(NONE, Key::F1)]),
     anywhere(Command::SearchFiles, "Search in all files", &[on(CTRL_SHIFT, Key::F)]),
+    anywhere(Command::ReplaceInFiles, "Replace in all files", &[on(CTRL_SHIFT, Key::H)]),
     anywhere(Command::GoToSymbol, "Go to symbol in this file", &[on(CTRL_SHIFT, Key::O)]),
     anywhere(Command::GoToLine, "Go to line", &[on(CTRL, Key::G)]),
     in_text(Command::GoToDefinition, "Go to definition", &[on(NONE, Key::F12)]),
@@ -118,8 +136,15 @@ pub static COMMANDS: &[Entry] = &[
     in_text(Command::QuickFix, "Fix this problem…", &[on(CTRL, Key::Period)]),
     anywhere(Command::GoBack, "Go back to the last place", &[on(ALT, Key::ArrowLeft)]),
     anywhere(Command::NextProblem, "Go to next error or warning", &[on(NONE, Key::F8)]),
+    anywhere(Command::ShowProblems, "List every problem", &[on(CTRL_SHIFT, Key::M)]),
     anywhere(Command::ToggleCodeHelp, "Turn code help on or off", &[]),
     anywhere(Command::ToggleFormat, "Turn tidying on save on or off", &[]),
+    anywhere(Command::Run, "Run the project", &[on(NONE, Key::F5)]),
+    anywhere(Command::Test, "Test the project", &[on(SHIFT, Key::F5)]),
+    anywhere(Command::ShowGit, "Show Git changes in the sidebar", &[on(CTRL_SHIFT, Key::G)]),
+    anywhere(Command::NextChange, "Go to next Git change in this file", &[on(ALT, Key::F3)]),
+    anywhere(Command::ShowChange, "Show what this line was in the last commit", &[]),
+    anywhere(Command::UndoChange, "Put back this change from the last commit", &[]),
     anywhere(Command::NewFile, "New file", &[on(CTRL, Key::N)]),
     anywhere(Command::OpenFile, "Open file…", &[on(CTRL, Key::O)]),
     anywhere(Command::OpenFolder, "Open folder…", &[on(CTRL_ALT, Key::O)]),
@@ -141,6 +166,13 @@ pub static COMMANDS: &[Entry] = &[
     anywhere(Command::ToggleTerminal, "Show or hide the terminal", &[on(CTRL, Key::Backtick)]),
     anywhere(Command::NewTerminal, "New terminal", &[on(CTRL_SHIFT, Key::Backtick)]),
     anywhere(Command::CloseTerminal, "Close terminal", &[]),
+    anywhere(Command::SideBySide, "Show two files side by side, or one", &[on(CTRL, Key::Backslash)]),
+    anywhere(Command::OtherSide, "Go to the file on the other side", &[on(NONE, Key::F6)]),
+    anywhere(Command::ToggleWrap, "Wrap long lines, or stop wrapping them", &[on(ALT, Key::Z)]),
+    in_text(Command::ToggleFold, "Fold or unfold this block", &[on(CTRL_SHIFT, Key::OpenBracket), on(CTRL_SHIFT, Key::OpenCurlyBracket)]),
+    anywhere(Command::FoldAll, "Fold every block", &[]),
+    anywhere(Command::UnfoldAll, "Unfold every block", &[]),
+    anywhere(Command::Settings, "Settings", &[on(CTRL, Key::Comma)]),
     anywhere(Command::ToggleTheme, "Switch theme (dark or light)", &[]),
     anywhere(Command::ZoomIn, "Bigger text", &[on(CTRL, Key::Equals), on(CTRL_SHIFT, Key::Equals), on(CTRL, Key::Plus), on(CTRL_SHIFT, Key::Plus)]),
     anywhere(Command::ZoomOut, "Smaller text", &[on(CTRL, Key::Minus)]),
@@ -163,16 +195,92 @@ pub static COMMANDS: &[Entry] = &[
     anywhere(Command::Quit, "Quit", &[on(CTRL, Key::Q)]),
 ];
 
+thread_local! {
+    /// Keys the user chose, by the name of the command in the code.
+    static CUSTOM: RefCell<BTreeMap<String, Vec<KeyboardShortcut>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Uses other keys for some commands, as they are written in the settings.
+pub fn customize(keys: &BTreeMap<String, Vec<String>>) {
+    let read = |keys: &Vec<String>| keys.iter().filter_map(|text| read_keys(text)).collect();
+    let keys = keys.iter().map(|(name, keys)| (name.clone(), read(keys)));
+    CUSTOM.set(keys.collect());
+}
+
+/// The keys for a command now.
+pub fn keys(entry: &Entry) -> Vec<KeyboardShortcut> {
+    CUSTOM.with_borrow(|custom| match custom.is_empty() {
+        true => entry.keys.to_vec(),
+        false => custom
+            .get(&format!("{:?}", entry.command))
+            .cloned()
+            .unwrap_or_else(|| entry.keys.to_vec()),
+    })
+}
+
 /// The command for a key press. Modifiers must match exactly, so Ctrl+P is not Ctrl+Shift+P.
 pub fn for_key(key: Key, modifiers: Modifiers) -> Option<&'static Entry> {
     COMMANDS.iter().find(|entry| {
-        entry.keys.iter().any(|keys| {
-            keys.logical_key == key
-                && keys.modifiers.command == modifiers.command
-                && keys.modifiers.shift == modifiers.shift
-                && keys.modifiers.alt == modifiers.alt
-        })
+        keys(entry)
+            .iter()
+            .any(|keys| same_keys(keys, &KeyboardShortcut::new(modifiers, key)))
     })
+}
+
+pub fn same_keys(a: &KeyboardShortcut, b: &KeyboardShortcut) -> bool {
+    a.logical_key == b.logical_key
+        && a.modifiers.command == b.modifiers.command
+        && a.modifiers.shift == b.modifiers.shift
+        && a.modifiers.alt == b.modifiers.alt
+}
+
+/// Keys as the table writes them, without what only tells systems apart.
+pub fn plain_keys(key: Key, modifiers: Modifiers) -> KeyboardShortcut {
+    let mut held = NONE;
+    for (is_held, modifier) in [
+        (modifiers.command, CTRL),
+        (modifiers.shift, SHIFT),
+        (modifiers.alt, ALT),
+    ] {
+        if is_held {
+            held = held.plus(modifier);
+        }
+    }
+    on(held, key)
+}
+
+fn held_text(modifiers: Modifiers) -> String {
+    let mut text = String::new();
+    for (held, name) in [
+        (modifiers.command, "Ctrl+"),
+        (modifiers.alt, "Alt+"),
+        (modifiers.shift, "Shift+"),
+    ] {
+        if held {
+            text += name;
+        }
+    }
+    text
+}
+
+/// Keys for the settings file, such as `Ctrl+Shift+P`.
+pub fn write_keys(keys: &KeyboardShortcut) -> String {
+    held_text(keys.modifiers) + keys.logical_key.name()
+}
+
+pub fn read_keys(text: &str) -> Option<KeyboardShortcut> {
+    let mut held = NONE;
+    let mut rest = text;
+    while let Some((first, next)) = rest.split_once('+').filter(|(_, next)| !next.is_empty()) {
+        held = held.plus(match first {
+            "Ctrl" => CTRL,
+            "Alt" => ALT,
+            "Shift" => SHIFT,
+            _ => return None,
+        });
+        rest = next;
+    }
+    Some(on(held, Key::from_name(rest)?))
 }
 
 /// Whether a key still belongs to Raiju while the terminal has the keyboard. Shells and
@@ -187,25 +295,17 @@ pub fn works_in_terminal(entry: &Entry, modifiers: Modifiers) -> bool {
 }
 
 pub fn keys_text(entry: &Entry) -> String {
-    let Some(keys) = entry.keys.first() else {
+    let keys = keys(entry);
+    let Some(keys) = keys.first() else {
         return String::new();
     };
-    let mut text = String::new();
-    for (held, name) in [
-        (keys.modifiers.command, "Ctrl+"),
-        (keys.modifiers.alt, "Alt+"),
-        (keys.modifiers.shift, "Shift+"),
-    ] {
-        if held {
-            text += name;
+    held_text(keys.modifiers)
+        + match keys.logical_key {
+            Key::ArrowUp => "Up",
+            Key::ArrowDown => "Down",
+            Key::ArrowLeft => "Left",
+            other => other.symbol_or_name(),
         }
-    }
-    text + match keys.logical_key {
-        Key::ArrowUp => "Up",
-        Key::ArrowDown => "Down",
-        Key::ArrowLeft => "Left",
-        other => other.symbol_or_name(),
-    }
 }
 
 pub fn entry(command: Command) -> &'static Entry {

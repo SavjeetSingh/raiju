@@ -19,24 +19,36 @@ use crate::{
     complete::Suggestions,
     document::Document,
     hover::Hover,
+    recovery::{Leftover, Recovery},
     screen::terminal_id,
+    settings::Settings,
     theme::{self, DAYLIGHT, STORM, Theme},
     view::{Matches, Reveal, Tab, editor_id},
     workspace::{self, Found, Search, SearchOptions, Wake, Workspace},
 };
 
 mod assist;
+mod commits;
 pub mod files;
+mod options;
 pub mod repairs;
+mod running;
+mod sides;
 mod terminals;
 
 use assist::{Looking, Waiting};
+use commits::{Commits, count_of};
 use files::{Naming, What};
-use repairs::{Fixes, Tidying};
+use options::Options;
+use repairs::{Fixes, Ready, Tidying, save_hint};
+use running::Runner;
+use sides::Beside;
 use terminals::Terminals;
 
 const NORMAL_SIZE: f32 = 14.0;
 const MOST_MATCHES: usize = 20_000;
+/// Each one becomes a tab.
+const MOST_CHANGED_FILES: usize = 100;
 /// Words that introduce a name, across the supported languages.
 const DEFINES: &str = r"fn|struct|enum|trait|union|type|mod|macro_rules!|class|interface|def|function|func|namespace|module|object|record|const|static|let|var|val";
 
@@ -44,6 +56,8 @@ const DEFINES: &str = r"fn|struct|enum|trait|union|type|mod|macro_rules!|class|i
 pub enum Sidebar {
     Files,
     Search,
+    Git,
+    Problems,
 }
 
 /// The pop-up list. What the query starts with decides what it lists.
@@ -89,10 +103,15 @@ pub struct Find {
 #[derive(Default)]
 pub struct SearchPanel {
     pub query: String,
+    pub replacement: String,
+    pub replacing: bool,
     pub options: SearchOptions,
     pub take_focus: bool,
     pub error: Option<String>,
     pub search: Option<Search>,
+    /// What was searched for. `None` when the list came from somewhere else, such as the
+    /// uses of a name. Then there is nothing to replace.
+    pub pattern: Option<Regex>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +122,10 @@ pub enum Question {
     Conflict(usize),
     /// Whether to move a file or folder to the recycle bin.
     Delete(PathBuf),
+    /// Whether to save before running the project, or testing it.
+    Run(bool),
+    /// Raiju stopped with unsaved text in these files.
+    BringBack(Vec<String>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -124,6 +147,8 @@ pub struct Session {
     folder: Option<PathBuf>,
     files: Vec<(PathBuf, usize)>,
     active: usize,
+    /// The file on the other side, and whether the active one is on the right.
+    beside: Option<(PathBuf, bool)>,
     size: f32,
     light: bool,
     sidebar: Option<Sidebar>,
@@ -140,6 +165,7 @@ impl Default for Session {
             folder: None,
             files: Vec::new(),
             active: 0,
+            beside: None,
             size: NORMAL_SIZE,
             light: false,
             sidebar: Some(Sidebar::Files),
@@ -171,17 +197,31 @@ impl Session {
 }
 
 /// `RAIJU_HOME` points somewhere else, which keeps tests away from real settings.
-fn session_file() -> Option<PathBuf> {
-    let folder = std::env::var_os("RAIJU_HOME")
+fn home_folder() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    std::env::var_os("RAIJU_HOME")
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Raiju")))
-        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config/raiju")))?;
-    Some(folder.join("session.json"))
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config/raiju")))
+}
+
+fn session_file() -> Option<PathBuf> {
+    Some(home_folder()?.join("session.json"))
 }
 
 pub struct App {
+    /// Where the session, the settings and copies of unsaved text are kept.
+    home: Option<PathBuf>,
+    pub settings: Settings,
+    options: Option<Options>,
     pub tabs: Vec<Tab>,
     pub active: usize,
+    beside: Option<Beside>,
+    pub commits: Commits,
+    /// How to run the active file's project, and which file that was found for.
+    runner: Option<(Option<PathBuf>, Option<Runner>)>,
     pub workspace: Option<Workspace>,
     pub sidebar: Option<Sidebar>,
     pub tree: Tree,
@@ -201,6 +241,9 @@ pub struct App {
     /// The last change that was made to several files at once: each file and its change.
     together: Vec<(String, u64)>,
     pub question: Option<Question>,
+    recovery: Recovery,
+    /// Unsaved text from before a crash, until the user says what to do with it.
+    leftovers: Vec<Leftover>,
     pub naming: Option<Naming>,
     /// Moves something to the recycle bin. Tests swap it for something gentler.
     recycle: fn(&Path) -> Result<(), String>,
@@ -226,9 +269,16 @@ impl App {
     pub fn new(ctx: &Context, session: Session, paths: Vec<PathBuf>) -> Self {
         let waker = ctx.clone();
         let wake: Wake = Arc::new(move || waker.request_repaint());
+        let home = home_folder();
+        let (settings, broken) = Settings::load(home.as_deref());
         let mut app = Self {
+            settings,
+            options: None,
             tabs: Vec::new(),
             active: 0,
+            beside: None,
+            commits: Commits::default(),
+            runner: None,
             workspace: None,
             sidebar: session.sidebar,
             tree: Tree::default(),
@@ -237,6 +287,9 @@ impl App {
             matches: Matches::default(),
             search: SearchPanel::default(),
             question: None,
+            recovery: Recovery::new(home.clone()),
+            leftovers: Vec::new(),
+            home,
             naming: None,
             recycle: files::recycle,
             message: None,
@@ -264,7 +317,7 @@ impl App {
             window: session.window,
             maximized: session.maximized,
         };
-        theme::load_fonts(ctx);
+        app.apply_settings(ctx);
         app.theme().apply(ctx);
         if paths.is_empty() {
             app.restore(session);
@@ -273,7 +326,49 @@ impl App {
                 app.open_argument(&path);
             }
         }
+        app.look_for_leftovers();
+        if let Some(broken) = broken {
+            app.fail(broken);
+        }
         app
+    }
+
+    /// Offers unsaved text that a crash left behind.
+    fn look_for_leftovers(&mut self) {
+        self.leftovers = self.recovery.find();
+        let copies = self.leftovers.iter().flat_map(|one| &one.copies);
+        let names: Vec<String> = copies
+            .map(|copy| match &copy.path {
+                Some(path) => files::name_of(path),
+                None => "Untitled".into(),
+            })
+            .collect();
+        if !names.is_empty() {
+            self.question = Some(Question::BringBack(names));
+        }
+    }
+
+    fn bring_back(&mut self) {
+        let mut leftovers = std::mem::take(&mut self.leftovers);
+        for copy in leftovers.iter_mut().flat_map(|one| one.copies.drain(..)) {
+            let document = copy.into_document();
+            let open = document.path.as_deref().and_then(|path| self.tab_of(path));
+            match open {
+                // Two copies of one file: the second becomes a tab without a name.
+                Some(index) if self.tabs[index].document.is_dirty() => {
+                    let mut second = Document::from_text("");
+                    second.bring_back(&document.text(), document.format());
+                    self.add_tab(Tab::new(second));
+                }
+                Some(index) => {
+                    self.tabs[index] = Tab::new(document);
+                    self.activate(index);
+                }
+                None => self.add_tab(Tab::new(document)),
+            }
+        }
+        self.recovery.adopt(leftovers, &self.tabs, &self.wake);
+        self.inform("Your unsaved text is back. It still has to be saved");
     }
 
     fn restore(&mut self, session: Session) {
@@ -286,6 +381,7 @@ impl App {
             }
         }
         self.activate(session.active.min(self.tabs.len().saturating_sub(1)));
+        self.restore_side(session.beside);
         self.message = None;
     }
 
@@ -326,6 +422,7 @@ impl App {
                 })
                 .collect(),
             active: self.active,
+            beside: self.side_to_save(),
             size: self.size,
             light: self.light,
             sidebar: self.sidebar,
@@ -358,6 +455,8 @@ impl App {
     fn open_folder(&mut self, folder: PathBuf) {
         self.tree = Tree::default();
         self.search.search = None;
+        self.commits = Commits::default();
+        self.runner = None;
         self.workspace = Some(Workspace::open(folder, self.wake.clone()));
         self.code_help.files_changed();
         self.sidebar.get_or_insert(Sidebar::Files);
@@ -403,6 +502,7 @@ impl App {
     }
 
     pub fn activate(&mut self, index: usize) {
+        self.change_sides(index);
         self.active = index;
         self.focus_editor = true;
         self.matches = Matches::default();
@@ -449,6 +549,7 @@ impl App {
     }
 
     fn drop_tab(&mut self, index: usize) {
+        let other = self.other_side().map(|other| self.tabs[other].id);
         let tab = self.tabs.remove(index);
         self.closed.extend(tab.document.path);
         let active = if index < self.active {
@@ -456,7 +557,18 @@ impl App {
         } else {
             self.active
         };
-        self.activate(active.min(self.tabs.len().saturating_sub(1)));
+        let mut active = active.min(self.tabs.len().saturating_sub(1));
+        let is_other = |tab: &Tab| Some(tab.id) == other;
+        if self.tabs.get(active).is_some_and(is_other) {
+            // It shows on the other side already, so find another for this one.
+            let free = self.tabs.iter().rposition(|tab| !is_other(tab));
+            match free {
+                Some(free) => active = free,
+                None => self.beside = None,
+            }
+        }
+        self.active = active;
+        self.activate(active);
     }
 
     /// Returns whether the file was saved. If not, the reason is on screen.
@@ -504,6 +616,7 @@ impl App {
         match self.tabs[index].document.save_as(path) {
             Ok(()) => {
                 self.code_help.saved(path);
+                self.repository_changed();
                 self.inform(format!("Saved {}", self.tabs[index].title()));
                 if is_new {
                     self.refresh_files();
@@ -519,6 +632,8 @@ impl App {
 
     fn refresh_files(&mut self) {
         self.tree.folders.clear();
+        self.runner = None;
+        self.repository_changed();
         self.code_help.files_changed();
         if let Some(workspace) = &mut self.workspace {
             workspace.refresh(self.wake.clone());
@@ -555,6 +670,19 @@ impl App {
         };
         self.focus_editor = true;
         match (question, answer) {
+            (Question::Run(test), Answer::Save) => {
+                let unsaved = self.unsaved();
+                if unsaved.into_iter().all(|index| self.save(index, false)) {
+                    self.run_project(test);
+                }
+            }
+            (Question::Run(test), Answer::Discard) => self.run_project(test),
+            (Question::BringBack(_), Answer::Save) => self.bring_back(),
+            (Question::BringBack(_), Answer::Discard) => {
+                self.leftovers.drain(..).for_each(Leftover::remove);
+            }
+            // The copies stay on disk, and are offered again next time.
+            (Question::BringBack(_), Answer::Cancel) => self.leftovers.clear(),
             (_, Answer::Cancel) => {}
             (Question::CloseTab(index), Answer::Discard) => self.drop_tab(index),
             (Question::CloseTab(index), Answer::Save) => {
@@ -670,6 +798,24 @@ impl App {
                 self.sidebar = Some(Sidebar::Search);
                 self.focus_editor = false;
             }
+            Command::ReplaceInFiles => {
+                self.run(Command::SearchFiles, ctx);
+                self.search.replacing = true;
+            }
+            Command::Run => self.ask_run(false),
+            Command::Test => self.ask_run(true),
+            Command::Settings => self.open_options(),
+            Command::ShowGit => {
+                self.repository_changed();
+                self.sidebar = Some(Sidebar::Git);
+            }
+            Command::ShowProblems => self.sidebar = Some(Sidebar::Problems),
+            Command::NextChange => self.next_change(),
+            Command::ShowChange => self.show_change(),
+            Command::UndoChange => self.undo_change(),
+            Command::SideBySide => self.toggle_sides(),
+            Command::OtherSide => self.go_to_other_side(),
+            Command::ToggleWrap => self.toggle_wrap(ctx),
             Command::ShowFiles => self.sidebar = Some(Sidebar::Files),
             Command::ToggleSidebar => {
                 self.sidebar = match self.sidebar {
@@ -703,6 +849,11 @@ impl App {
                 document.select_all();
                 return;
             }
+            Command::FoldAll => document.fold_all(),
+            Command::UnfoldAll => document.unfold_all(),
+            Command::ToggleFold => {
+                document.toggle_fold(document.line_of(document.primary().head));
+            }
             Command::SelectLine => document.select_lines(),
             Command::NextOccurrence => document.select_next_occurrence(),
             Command::AllOccurrences => document.select_all_occurrences(),
@@ -725,10 +876,11 @@ impl App {
 
     /// Takes key presses that belong to commands before any text box sees them.
     fn shortcuts(&mut self, ctx: &Context) {
-        if self.question.is_some() || self.naming.is_some() {
+        if self.question.is_some() || self.naming.is_some() || self.options.is_some() {
             return;
         }
-        let in_editor = ctx.memory(|memory| memory.has_focus(editor_id()));
+        let editor = self.editor();
+        let in_editor = ctx.memory(|memory| memory.has_focus(editor));
         let in_terminal = ctx.memory(|memory| memory.has_focus(terminal_id()));
         let mut commands = Vec::new();
         let mut escape = false;
@@ -751,6 +903,9 @@ impl App {
                     if used {
                         return false;
                     }
+                }
+                if *key == Key::Escape && in_editor && self.close_change() {
+                    return false;
                 }
                 if *key == Key::Escape && in_editor && self.find.is_some() {
                     escape = true;
@@ -1022,21 +1177,11 @@ impl App {
         };
         let Some(pattern) = &find.pattern else { return };
         let document = &mut tab.document;
-        let text = document.text();
-        let replacements: Vec<(Range<usize>, String)> = pattern
-            .captures_iter(&text)
-            .filter(|found| !found[0].is_empty())
-            .map(|found| {
-                let mut new = String::new();
-                if find.options.regex {
-                    found.expand(&find.replacement, &mut new);
-                } else {
-                    new.push_str(&find.replacement);
-                }
-                (char_range(document, found.get_match().range()), new)
-            })
-            .filter(|(range, _)| all || Some(range) == only.as_ref())
-            .collect();
+        let replacements: Vec<(Range<usize>, String)> =
+            replacements(document, pattern, &find.replacement, find.options.regex)
+                .into_iter()
+                .filter(|(range, _)| all || Some(range) == only.as_ref())
+                .collect();
         let count = replacements.len();
         document.replace_ranges(replacements);
         if all {
@@ -1049,6 +1194,7 @@ impl App {
     pub fn start_search(&mut self) {
         self.search.error = None;
         self.search.search = None;
+        self.search.pattern = None;
         let Some(workspace) = &self.workspace else {
             self.search.error = Some("Open a folder to search its files".into());
             return;
@@ -1058,11 +1204,86 @@ impl App {
         }
         match workspace::build_pattern(&self.search.query, self.search.options) {
             Ok(pattern) => {
+                self.search.pattern = Some(pattern.clone());
                 let search = Search::start(&workspace.root, pattern, self.wake.clone());
                 self.search.search = Some(search);
             }
             Err(error) => self.search.error = Some(error),
         }
+    }
+
+    /// Replaces every match in every file that was found, or nothing at all. The files
+    /// open as tabs, and nothing is written until the user saves.
+    pub fn replace_in_files(&mut self) {
+        match self.prepare_replacements() {
+            Ok(ready) if ready.is_empty() => self.inform("There is nothing to replace"),
+            Ok(ready) => {
+                let (places, files) = self.change_together(ready);
+                self.inform(format!(
+                    "Replaced {} in {}. {}",
+                    count_of(places, "place"),
+                    count_of(files, "file"),
+                    save_hint()
+                ));
+                // These results are about the old text.
+                self.search.search = None;
+                self.search.pattern = None;
+                self.focus_editor = true;
+            }
+            Err(error) => self.fail(error),
+        }
+    }
+
+    fn prepare_replacements(&self) -> Result<Vec<Ready>, String> {
+        let (Some(pattern), Some(search)) = (&self.search.pattern, &self.search.search) else {
+            return Err("Search for something first".into());
+        };
+        if search.running {
+            return Err("Still searching. Try again in a moment".into());
+        }
+        if search.found.len() >= workspace::MOST_RESULTS {
+            return Err("There are too many matches to replace at once. Search for less".into());
+        }
+        let mut paths: Vec<PathBuf> = search.found.iter().map(|it| it.path.clone()).collect();
+        paths.dedup();
+        // The search reads what is on disk. Unsaved text can have matches of its own.
+        for index in self.unsaved() {
+            if let Some(path) = &self.tabs[index].document.path
+                && let Some(space) = &self.workspace
+                && files::inside(path, &space.root).is_some()
+                && !paths.iter().any(|it| self.tab_of(it) == Some(index))
+            {
+                paths.push(path.clone());
+            }
+        }
+        if paths.len() > MOST_CHANGED_FILES {
+            return Err(format!(
+                "This would change more than {MOST_CHANGED_FILES} files at once. Search for less"
+            ));
+        }
+        let mut ready = Vec::new();
+        for path in paths {
+            let index = self.tab_of(&path);
+            let opened =
+                match index {
+                    Some(_) => None,
+                    None => Some(Document::open(&path).map_err(|error| {
+                        format!("Can't open {}: {error}", files::name_of(&path))
+                    })?),
+                };
+            let document = match (&opened, index) {
+                (Some(document), _) => document,
+                (None, Some(index)) => &self.tabs[index].document,
+                (None, None) => continue,
+            };
+            let (new, regex) = (&self.search.replacement, self.search.options.regex);
+            let mut places = replacements(document, pattern, new, regex);
+            places.retain(|(range, new)| document.slice(range.clone()) != *new);
+            if !places.is_empty() {
+                ready.push((index, opened, places));
+            }
+        }
+        Ok(ready)
     }
 
     /// Finds where the word at the cursor is defined, here first and then in the folder.
@@ -1117,6 +1338,7 @@ impl App {
             _ => {
                 self.search.query = word;
                 self.search.error = None;
+                self.search.pattern = None;
                 search.running = false;
                 self.search.search = Some(search);
                 self.sidebar = Some(Sidebar::Search);
@@ -1141,13 +1363,23 @@ impl App {
         }
         self.update_definition();
         self.update_terminals(&ctx);
+        self.record_keys(&ctx);
         self.shortcuts(&ctx);
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.changes.update(&tab.document, &self.wake);
+        self.update_commits();
+        for index in [Some(self.active), self.other_side()].into_iter().flatten() {
+            if let Some(tab) = self.tabs.get_mut(index) {
+                tab.changes.update(&tab.document, &self.wake);
+            }
         }
         self.update_matches();
         self.draw(ui);
         self.update_code_help(&ctx);
+        if let Some(wait) = self.recovery.update(&self.tabs, &self.wake) {
+            ctx.request_repaint_after(wait);
+        }
+        if self.recovery.newly_failed() {
+            self.fail("Can't keep copies of unsaved text, so save often");
+        }
 
         let nothing_focused = ctx.memory(|memory| memory.focused().is_none());
         let covered = self.covered();
@@ -1156,7 +1388,8 @@ impl App {
             if self.terminal_wants_focus(free) {
                 ctx.memory_mut(|memory| memory.request_focus(terminal_id()));
             } else if free {
-                ctx.memory_mut(|memory| memory.request_focus(editor_id()));
+                let editor = self.editor();
+                ctx.memory_mut(|memory| memory.request_focus(editor));
             }
         }
         self.focus_editor = false;
@@ -1168,7 +1401,10 @@ impl App {
 
     /// Whether something is open in front of the text.
     fn covered(&self) -> bool {
-        self.picker.is_some() || self.question.is_some() || self.naming.is_some()
+        self.picker.is_some()
+            || self.question.is_some()
+            || self.naming.is_some()
+            || self.options.is_some()
     }
 
     fn window_events(&mut self, ctx: &Context) {
@@ -1208,6 +1444,7 @@ impl App {
                 self.question = Some(Question::Quit);
             } else {
                 self.save_session();
+                self.recovery.finish();
             }
         }
     }
@@ -1238,6 +1475,29 @@ impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         self.theme().editor.to_normalized_gamma_f32()
     }
+}
+
+/// What to put in place of each match. With a regular expression, `$1` is its first group.
+fn replacements(
+    document: &Document,
+    pattern: &Regex,
+    replacement: &str,
+    regex: bool,
+) -> Vec<(Range<usize>, String)> {
+    let text = document.text();
+    let matches = pattern.captures_iter(&text);
+    let matches = matches.filter(|found| !found[0].is_empty());
+    matches
+        .map(|found| {
+            let mut new = String::new();
+            if regex {
+                found.expand(replacement, &mut new);
+            } else {
+                new.push_str(replacement);
+            }
+            (char_range(document, found.get_match().range()), new)
+        })
+        .collect()
 }
 
 fn char_range(document: &Document, bytes: Range<usize>) -> Range<usize> {
