@@ -15,6 +15,8 @@
 //! - `recovery.rs`  keeps copies of unsaved text, in case of a crash
 //! - `git.rs`       marks lines that changed since the last commit, and commits
 //! - `branches.rs`  pulls, pushes and switches Git branches
+//! - `agent.rs`     talks to Claude; `app/agent.rs` does what it asks for
+//! - `shell.rs`     runs one command for it, and `keys.rs` keeps the user's key
 //! - `app.rs`       what the commands do
 //! - `view.rs`      draws the text and handles typing
 //! - `wrap.rs`      splits long lines into rows
@@ -22,6 +24,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod app;
 mod branches;
 mod code_help;
@@ -31,11 +34,13 @@ mod document;
 mod edits;
 mod git;
 mod hover;
+mod keys;
 mod panels;
 mod recovery;
 mod screen;
 mod server;
 mod settings;
+mod shell;
 mod syntax;
 mod terminal;
 mod theme;

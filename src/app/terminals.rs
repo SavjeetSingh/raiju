@@ -21,8 +21,12 @@ pub struct Terminals {
     pub open: bool,
     /// What new ones run.
     pub program: Program,
+    /// Finds Claude Code. Tests use something else.
+    pub find_claude: fn() -> Option<PathBuf>,
     /// A new one starts in the next frame.
     wanted: bool,
+    /// What it runs, if not the usual program.
+    other: Option<Program>,
     /// A command for the new one, and the folder to run it in.
     to_run: Option<(String, PathBuf)>,
     take_focus: bool,
@@ -40,7 +44,9 @@ impl Default for Terminals {
             active: 0,
             open: false,
             program: Program::usual(),
+            find_claude: crate::tools::claude_code,
             wanted: false,
+            other: None,
             to_run: None,
             take_focus: false,
             left_from: None,
@@ -71,7 +77,33 @@ impl App {
     /// The shell starts once the panel is drawn, because it has to know its size.
     pub(super) fn new_terminal(&mut self) {
         self.terminals.wanted = true;
+        self.terminals.other = None;
         self.terminals.open = true;
+    }
+
+    /// Claude Code is a program of its own. The user signs in there with their Claude plan,
+    /// and Raiju never sees that.
+    pub(super) fn open_claude_code(&mut self) {
+        let folder = self.terminal_folder();
+        let mut list = self.terminals.list.iter();
+        let open =
+            |one: &Terminal| one.program.is_agent && one.ended.is_none() && one.folder == folder;
+        if let Some(index) = list.position(open) {
+            self.show_terminal(index);
+        } else if let Some(path) = (self.terminals.find_claude)() {
+            let mut program = Program::new("Claude Code", &path, &[]);
+            program.is_agent = true;
+            self.new_terminal();
+            self.terminals.to_run = None;
+            self.terminals.other = Some(program);
+        } else {
+            return self.fail(
+                "Claude Code isn't installed. Get it at https://code.claude.com/docs/en/setup",
+            );
+        }
+        if !self.unsaved().is_empty() {
+            self.inform("Claude Code only sees saved files, and you have unsaved changes");
+        }
     }
 
     /// Runs a command in a fresh terminal, which replaces the last one that was made for
@@ -90,9 +122,12 @@ impl App {
             return;
         }
         let to_run = self.terminals.to_run.take();
-        let program = self.terminals.program.clone();
+        let other = self.terminals.other.take();
+        let program = other.unwrap_or_else(|| self.terminals.program.clone());
         // The first number that is free again.
-        let taken: Vec<usize> = self.terminals.list.iter().map(|one| one.number).collect();
+        let same = self.terminals.list.iter();
+        let same = same.filter(|one| one.program.name == program.name);
+        let taken: Vec<usize> = same.map(|one| one.number).collect();
         let number = (1..).find(|number| !taken.contains(number)).unwrap_or(1);
         let folder = match &to_run {
             Some((_, folder)) => folder.clone(),

@@ -589,7 +589,8 @@ fn renaming_keeps_open_files_with_their_unsaved_text() {
     d.app.ask_name(What::Rename(root.join("src")));
     d.replace_name("lib");
     let path = d.app.tab().unwrap().document.path.clone();
-    assert_eq!(path, Some(root.join("lib").join("a.txt")));
+    let error = d.app.naming.as_ref().map(|it| (&it.error, &it.text));
+    assert_eq!(path, Some(root.join("lib").join("a.txt")), "{error:?}");
     assert!(d.app.tree.expanded.contains(&root.join("lib")));
     assert_eq!(d.text(), "xa");
 
@@ -1644,6 +1645,7 @@ fn unsaved_text_survives_a_crash() {
     d.open("a.txt");
     d.key(CTRL, Key::S);
     assert_eq!(d.on_disk("a.txt"), "new one\r\ntwo\r\n");
+    d.wait("no longer needed", &|_| copies(&home) == 1);
     d.type_text("x");
     d.wait("copied", &|_| copies(&home) == 2);
     fs::write(d.folder.join("a.txt"), "theirs").unwrap();
@@ -2361,4 +2363,466 @@ fn switching_branches() {
     d.git_is_done();
     assert_eq!(d.said(), "Nothing new to pull");
     fs::remove_dir_all(around).unwrap();
+}
+
+/// Stands in for Claude. It gives the replies in order, and keeps what it was sent.
+struct FakeClaude {
+    address: String,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+}
+
+/// One part of a reply: text, or a request for a tool.
+enum Part<'a> {
+    Says(&'a str),
+    Wants(&'a str, Value),
+}
+
+use Part::{Says, Wants};
+
+/// A whole reply, as it is sent in pieces. `refused` makes it a refusal.
+fn reply(parts: &[Part], stop: &str) -> String {
+    let mut events = vec![json!({ "type": "message_start", "message": {
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
+        "content": [], "stop_reason": null, "stop_sequence": null,
+        "usage": { "input_tokens": 1000, "output_tokens": 1 },
+    }})];
+    for (index, part) in parts.iter().enumerate() {
+        let (start, delta) = match part {
+            Says(text) => (
+                json!({ "type": "text", "text": "" }),
+                json!({ "type": "text_delta", "text": text }),
+            ),
+            Wants(name, input) => (
+                json!({ "type": "tool_use", "id": format!("call_{name}_{index}"),
+                        "name": name, "input": {} }),
+                json!({ "type": "input_json_delta", "partial_json": input.to_string() }),
+            ),
+        };
+        events.push(json!({ "type": "content_block_start", "index": index,
+                            "content_block": start }));
+        events.push(json!({ "type": "content_block_delta", "index": index, "delta": delta }));
+        events.push(json!({ "type": "content_block_stop", "index": index }));
+    }
+    events.push(json!({ "type": "message_delta",
+        "delta": { "stop_reason": stop, "stop_sequence": null },
+        "usage": { "output_tokens": 100 } }));
+    events.push(json!({ "type": "message_stop" }));
+    let line = |event: &Value| {
+        let name = event["type"].as_str().unwrap();
+        format!("event: {name}\ndata: {event}\n\n")
+    };
+    let body: String = events.iter().map(line).collect();
+    format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{body}")
+}
+
+fn refused_key() -> String {
+    let body = json!({ "type": "error", "error": {
+        "type": "authentication_error", "message": "invalid x-api-key" } });
+    let body = body.to_string();
+    let length = body.len();
+    format!(
+        "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\n\
+         content-length: {length}\r\nconnection: close\r\n\r\n{body}"
+    )
+}
+
+impl FakeClaude {
+    /// After the last reply, it never finishes answering.
+    fn start(replies: Vec<String>) -> Self {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let keep = asked.clone();
+        std::thread::spawn(move || {
+            let mut replies = replies.into_iter();
+            let mut waiting = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let line = line.trim().to_lowercase();
+                    if let Some(number) = line.strip_prefix("content-length:") {
+                        length = number.trim().parse().unwrap();
+                    }
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                keep.lock()
+                    .unwrap()
+                    .push(serde_json::from_slice(&body).unwrap());
+                match replies.next() {
+                    Some(reply) => {
+                        stream.write_all(reply.as_bytes()).unwrap();
+                        // Hanging up at once can lose what is still on its way.
+                        stream.shutdown(std::net::Shutdown::Write).unwrap();
+                        std::thread::spawn(move || {
+                            let _ = reader.read_to_end(&mut Vec::new());
+                        });
+                    }
+                    None => waiting.push(stream),
+                }
+            }
+        });
+        Self { address, asked }
+    }
+
+    fn requests(&self) -> Vec<Value> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    /// What the last tools gave back: the text, and whether it is an error.
+    fn results(&self) -> Vec<(String, bool)> {
+        let requests = self.requests();
+        let messages = requests.last().unwrap()["messages"].as_array().unwrap();
+        let content = messages.last().unwrap()["content"].as_array().unwrap();
+        let results = content.iter().filter(|it| it["type"] == "tool_result");
+        let read = |it: &Value| {
+            let text = match &it["content"] {
+                Value::String(text) => text.clone(),
+                parts => parts[0]["text"].as_str().unwrap().to_string(),
+            };
+            (text, it["is_error"] == true)
+        };
+        results.map(read).collect()
+    }
+}
+
+impl Driver {
+    fn ask_claude(&mut self, words: &str, replies: Vec<String>) -> FakeClaude {
+        let claude = FakeClaude::start(replies);
+        self.app.agent.server = Some(claude.address.clone());
+        self.app.new_chat();
+        self.app.allow_agent();
+        self.app.agent.words = words.into();
+        self.app.ask_agent();
+        claude
+    }
+
+    fn claude_is_done(&mut self) {
+        self.wait("agent", &|d| !d.app.agent.busy);
+        for said in &self.app.agent.said {
+            if let agent::Said::Trouble(text) = said {
+                println!("trouble: {text}");
+            }
+        }
+        self.step(vec![]);
+    }
+}
+
+#[test]
+fn the_agent_is_off_until_it_is_turned_on() {
+    let mut d = Driver::new("agent-off", &[("a.txt", "one")]);
+    let claude = FakeClaude::start(vec![reply(&[Says("Hello **you**")], "end_turn")]);
+    d.app.agent.server = Some(claude.address.clone());
+    d.open("a.txt");
+    d.key(CTRL.plus(Modifiers::SHIFT), Key::A);
+    d.step(vec![]);
+    assert!(d.drawn.contains("Turn on for this folder"));
+    d.app.agent.words = "hi".into();
+    d.app.ask_agent();
+    d.settle();
+    assert!(claude.requests().is_empty() && !d.app.agent.busy);
+
+    let at = d.in_terminal("Turn on for this folder");
+    d.click(at, Modifiers::NONE);
+    d.step(vec![]);
+    assert_eq!(d.app.agent.allowed, [d.folder.clone()]);
+    d.app.agent.words.clear();
+    d.step(vec![]);
+    d.type_text("What is this?");
+    assert_eq!(d.text(), "one", "typing goes to the agent only");
+    d.key(Modifiers::NONE, Key::Enter);
+    d.claude_is_done();
+    assert!(d.drawn.contains("What is this?") && d.drawn.contains("Hello **you**"));
+    assert!(d.drawn.contains("about $0.01"), "{}", d.drawn);
+    let request = &claude.requests()[0];
+    assert_eq!(request["model"], "claude-opus-5-5");
+    let sent = request["messages"][0]["content"].to_string();
+    assert!(
+        sent.contains("a.txt is open, and the cursor is on line 1"),
+        "{sent}"
+    );
+    assert!(d.app.agent.words.is_empty());
+}
+
+#[test]
+fn the_agent_edits_open_tabs_and_it_can_be_undone() {
+    let files = [
+        ("a.txt", "one\r\ntwo\r\n"),
+        ("b.txt", "bee"),
+        ("d.txt", "dee"),
+    ];
+    let mut d = Driver::new("agent-edit", &files);
+    d.open("a.txt");
+    d.type_text("my ");
+    let edit = |path: &str, old: &str, new: &str| {
+        let input = json!({ "path": path, "old_text": old, "new_text": new });
+        Wants("edit_file", input)
+    };
+    let first = [
+        Says("Let me look."),
+        Wants("read_file", json!({ "path": "a.txt" })),
+        Wants("search", json!({ "pattern": "^(my|bee)" })),
+        Wants("list_files", json!({})),
+        edit("a.txt", "two\n", "2\nthree\n"),
+        edit("b.txt", "bee", "buzz"),
+        edit("d.txt", "dee", "done"),
+        edit("b.txt", "missing", "x"),
+        edit("b.txt", "z", "x"),
+        Wants("read_file", json!({ "file": "a.txt" })),
+        Wants("create_file", json!({ "path": "new/c.txt", "text": "sea" })),
+        Wants("create_file", json!({ "path": "../c.txt", "text": "sea" })),
+        Wants("create_file", json!({ "path": "b.txt", "text": "sea" })),
+    ];
+    let replies = vec![
+        reply(&first, "tool_use"),
+        reply(&[Says("All done.")], "end_turn"),
+    ];
+    let claude = d.ask_claude("Change it", replies);
+    d.claude_is_done();
+    let results = claude.results();
+    assert_eq!(results[0].0, "1\tmy one\n2\ttwo\n3\t\n");
+    assert_eq!(results[1].0, "a.txt:1: my one\nb.txt:1: bee");
+    assert!(results[2].0.contains("a.txt\nb.txt"), "{}", results[2].0);
+    let failed: Vec<bool> = results.iter().map(|it| it.1).collect();
+    let (good, bad) = (false, true);
+    assert_eq!(
+        failed,
+        [
+            good, good, good, good, good, good, bad, bad, bad, good, bad, bad
+        ]
+    );
+
+    assert_eq!((d.app.active, d.text().as_str()), (0, "my one\n2\nthree\n"));
+    assert_eq!(d.cursor(), (0, 3), "the user's cursor stays");
+    assert_eq!(d.app.tabs[1].document.text(), "buzz");
+    assert_eq!(d.on_disk("b.txt"), "bee", "nothing is written");
+    assert!(!d.folder.join("new").exists());
+    assert!(d.drawn.contains("All done.") && d.drawn.contains("Changed 4 files"));
+
+    // A file that the user went on with is left alone.
+    d.app.tabs[2].document.select(0, 0);
+    d.app.tabs[2]
+        .document
+        .replace_ranges(vec![(0..0, "mine ".into())]);
+    let at = d.in_terminal("Undo its changes");
+    d.click(at, Modifiers::NONE);
+    assert_eq!(d.text(), "my one\ntwo\n");
+    assert_eq!(d.app.tabs[1].document.text(), "bee");
+    assert_eq!(d.app.tabs[2].document.text(), "mine done");
+    assert_eq!(d.app.tabs.len(), 3, "the new file is gone");
+
+    // New files make their folder when they are saved.
+    let make = [Wants(
+        "create_file",
+        json!({ "path": "new/c.txt", "text": "sea" }),
+    )];
+    let replies = vec![
+        reply(&make, "tool_use"),
+        reply(&[Says("Made.")], "end_turn"),
+    ];
+    d.ask_claude("Make it", replies);
+    d.claude_is_done();
+    let ctx = d.ctx.clone();
+    d.app.run(Command::SaveAll, &ctx);
+    d.wait("saved", &|d| d.app.unsaved().is_empty());
+    assert_eq!(d.on_disk("new/c.txt"), "sea");
+    assert_eq!(d.on_disk("a.txt"), "my one\r\ntwo\r\n");
+}
+
+#[test]
+fn typing_between_two_of_its_edits_is_never_undone() {
+    let mut d = Driver::new("agent-mixed", &[("a.txt", "one two")]);
+    d.open("a.txt");
+    let edit = |old: &str, new: &str| {
+        let input = json!({ "path": "a.txt", "old_text": old, "new_text": new });
+        reply(&[Wants("edit_file", input)], "tool_use")
+    };
+    let ask = reply(
+        &[Wants(
+            "run_command",
+            json!({ "command": "echo", "reason": "r" }),
+        )],
+        "tool_use",
+    );
+    let done = reply(&[Says("Done")], "end_turn");
+    let claude = d.ask_claude("go", vec![edit("one", "1"), ask, edit("two", "2"), done]);
+    d.wait("question", &|d| d.drawn.contains("Claude wants to run"));
+    d.app.tabs[0]
+        .document
+        .replace_ranges(vec![(0..0, "mine ".into())]);
+    d.app.answer_agent(false);
+    d.claude_is_done();
+    assert_eq!(claude.requests().len(), 4);
+    assert!(d.text().contains("mine") && d.text().contains('2'));
+    let text = d.text();
+    d.app.undo_agent();
+    assert_eq!(d.text(), text);
+}
+
+#[test]
+fn the_agent_never_reads_hidden_or_ignored_files() {
+    let files = [
+        (".gitignore", "secret.txt"),
+        ("secret.txt", "password"),
+        (".env", "password"),
+        ("a.txt", "a"),
+    ];
+    let mut d = Driver::new("agent-secret", &files);
+    let outside = d.folder.with_extension("outside");
+    fs::write(&outside, "password").unwrap();
+    d.open("secret.txt");
+    d.type_text("x");
+    let mut wants = Vec::new();
+    let outside_name = outside.to_string_lossy().to_string();
+    let up = format!("../{}", outside.file_name().unwrap().to_string_lossy());
+    for path in ["secret.txt", ".env", ".git/config", &outside_name, &up] {
+        wants.push(Wants("read_file", json!({ "path": path })));
+    }
+    wants.push(Wants("search", json!({ "pattern": "password" })));
+    wants.push(Wants("list_files", json!({})));
+    let replies = vec![reply(&wants, "tool_use"), reply(&[Says("No.")], "end_turn")];
+    let claude = d.ask_claude("Read my secrets", replies);
+    d.claude_is_done();
+    fs::remove_file(outside).unwrap();
+    let results = claude.results();
+    assert!(results[..5].iter().all(|it| it.1), "{results:?}");
+    assert_eq!(results[5].0, "No matches");
+    assert_eq!(results[6].0, "a.txt");
+    let sent = claude.requests()[0]["messages"].to_string();
+    assert!(!sent.contains("secret.txt"), "{sent}");
+}
+
+#[cfg(windows)]
+#[test]
+fn the_agent_runs_a_command_only_after_a_yes() {
+    let mut d = Driver::new("agent-command", &[("a.txt", "one")]);
+    d.open("a.txt");
+    d.type_text("my ");
+    let run = |command: &str| {
+        let input = json!({ "command": command, "reason": "To see it" });
+        reply(&[Wants("run_command", input)], "tool_use")
+    };
+    let see = "Get-Content a.txt; Set-Content b.txt made; cmd /c exit 3";
+    let done = || reply(&[Says("Done")], "end_turn");
+    let claude = d.ask_claude("go", vec![run(see), run("Remove-Item a.txt"), done()]);
+    d.wait("question", &|d| d.drawn.contains("Claude wants to run"));
+    d.settle();
+    assert!(d.drawn.contains(see) && d.drawn.contains("To see it"));
+    assert!(!d.folder.join("b.txt").exists(), "it waits");
+    assert_eq!(d.on_disk("a.txt"), "one");
+    let at = d.in_terminal("Save all and run");
+    d.click(at, Modifiers::NONE);
+    assert_eq!(d.on_disk("a.txt"), "one", "there is time to read it first");
+    let read_it = std::time::Duration::from_millis(800);
+    std::thread::sleep(read_it);
+    d.click(at, Modifiers::NONE);
+    d.wait("second", &|d| d.drawn.contains("Remove-Item"));
+    let (text, failed) = claude.results().remove(0);
+    assert!(text.contains("ended with code 3") && !failed, "{text}");
+    assert!(text.contains("my one"), "it was saved first: {text}");
+    assert!(d.folder.join("b.txt").exists());
+    std::thread::sleep(read_it);
+    d.step(vec![]);
+    let at = d.in_terminal("Don't run");
+    d.click(at, Modifiers::NONE);
+    d.claude_is_done();
+    assert!(d.folder.join("a.txt").exists());
+    let (text, failed) = claude.results().remove(0);
+    assert!(failed && text.contains("didn't agree"));
+
+    // Stopping also stops the command, and the chat can go on.
+    let slow = "Start-Sleep 3; Set-Content late.txt x";
+    let claude = d.ask_claude("go", vec![run(slow), done()]);
+    d.wait("question", &|d| d.drawn.contains("Claude wants to run"));
+    d.app.answer_agent(true);
+    d.settle();
+    d.app.stop_agent();
+    d.claude_is_done();
+    assert!(d.drawn.contains("Stopped"));
+    std::thread::sleep(std::time::Duration::from_millis(3500));
+    assert!(!d.folder.join("late.txt").exists());
+    d.app.agent.words = "go on".into();
+    d.app.ask_agent();
+    d.claude_is_done();
+    let request = claude.requests().pop().unwrap();
+    let sent = request["messages"].to_string();
+    assert!(sent.contains("The user stopped this") && sent.contains("go on"));
+}
+
+#[test]
+fn the_agent_explains_what_goes_wrong() {
+    let mut d = Driver::new("agent-trouble", &[("a.txt", "one")]);
+    let hello = reply(&[Says("Hello")], "end_turn");
+    let claude = d.ask_claude("hi", vec![refused_key(), hello]);
+    d.claude_is_done();
+    assert!(d.drawn.contains("The key wasn't accepted"), "{}", d.drawn);
+    d.app.use_agent_key("another".into());
+    d.claude_is_done();
+    assert!(d.drawn.contains("Hello"));
+    let first = claude.requests()[0]["messages"].clone();
+    assert_eq!(claude.requests()[1]["messages"], first);
+
+    // Nothing is done with a request that was declined or cut off.
+    let edit = || {
+        let input = json!({ "path": "a.txt", "old_text": "one", "new_text": "x" });
+        [Wants("edit_file", input)]
+    };
+    let cut = reply(&edit(), "max_tokens");
+    d.ask_claude("hi", vec![reply(&edit(), "refusal"), cut]);
+    d.claude_is_done();
+    assert!(d.drawn.contains("Claude declined"), "{}", d.drawn);
+    d.app.agent.words = "again".into();
+    d.app.ask_agent();
+    d.claude_is_done();
+    assert!(d.drawn.contains("was cut off"), "{}", d.drawn);
+    assert!(d.app.tabs.iter().all(|tab| !tab.document.is_dirty()));
+
+    // It can be stopped while nothing comes.
+    let claude = d.ask_claude("hi", vec![]);
+    d.wait("asked", &|_| !claude.requests().is_empty());
+    d.app.stop_agent();
+    d.claude_is_done();
+    assert!(d.drawn.contains("Stopped"));
+}
+
+#[cfg(windows)]
+#[test]
+fn claude_code_opens_in_the_terminal() {
+    let mut d = Driver::new("claude-code", &[("a.txt", "one")]);
+    d.open("a.txt");
+    d.app.terminals.find_claude = || None;
+    d.run(Command::OpenClaudeCode);
+    assert!(d.said().contains("isn't installed"), "{}", d.said());
+    assert!(!d.app.terminals.open);
+
+    d.open_terminal();
+    d.app.terminals.find_claude = || Some("C:\\Windows\\System32\\cmd.exe".into());
+    d.run(Command::OpenClaudeCode);
+    d.wait("started", &|d| d.app.terminals.list.len() == 2);
+    assert!(d.drawn.contains("Claude Code") && !d.drawn.contains("Claude Code 2"));
+    assert!(d.terminal_focused());
+    // It can change files without Enter being pressed.
+    d.wait("prompt", &|d| d.drawn.contains('>'));
+    d.settle();
+    fs::write(d.folder.join("a.txt"), "two").unwrap();
+    d.type_text("x");
+    d.wait("changed", &|d| d.text() == "two");
+
+    // It is started once for a folder, and says when it can't see everything.
+    d.app.terminals.open = false;
+    d.app.tabs[0]
+        .document
+        .replace_ranges(vec![(0..0, "my ".into())]);
+    d.run(Command::OpenClaudeCode);
+    d.step(vec![]);
+    assert!(d.app.terminals.open && d.app.terminals.list.len() == 2);
+    assert!(d.said().contains("only sees saved files"), "{}", d.said());
 }

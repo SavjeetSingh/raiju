@@ -156,22 +156,9 @@ impl Tool {
     }
 
     pub fn find(&self) -> Option<PathBuf> {
-        let endings: &[&str] = if cfg!(windows) {
-            &[".exe", ".cmd"]
-        } else {
-            &[""]
-        };
-        let path = env::var_os("PATH").unwrap_or_default();
-        let installed = env::split_paths(&path)
-            .chain(usual_folders())
-            .flat_map(|folder| {
-                endings
-                    .iter()
-                    .map(move |ending| folder.join(format!("{}{ending}", self.program)))
-            })
-            .filter(|program| program.is_file());
+        let mut installed = installed(self.program);
         if self.program != "rust-analyzer" {
-            return installed.into_iter().next();
+            return installed.next();
         }
         // Rustup leaves a stand-in that only prints an error, so check that it really runs.
         installed.chain(inside_vs_code()).find(|program| {
@@ -184,6 +171,31 @@ impl Tool {
                 .is_ok_and(|status| status.success())
         })
     }
+}
+
+/// Anthropic's own program for the terminal, where the user signs in with their plan.
+pub fn claude_code() -> Option<PathBuf> {
+    // A folder without a full path could be inside the project.
+    installed("claude").find(|program| program.is_absolute())
+}
+
+/// Every place that has this program, the best one first.
+fn installed(program: &str) -> impl Iterator<Item = PathBuf> {
+    let endings: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd"]
+    } else {
+        &[""]
+    };
+    let path = env::var_os("PATH").unwrap_or_default();
+    let folders: Vec<PathBuf> = env::split_paths(&path).chain(usual_folders()).collect();
+    folders
+        .into_iter()
+        .flat_map(move |folder| {
+            endings
+                .iter()
+                .map(move |ending| folder.join(format!("{program}{ending}")))
+        })
+        .filter(|program| program.is_file())
 }
 
 /// Where installers put programs. A window that was opened before installing one doesn't

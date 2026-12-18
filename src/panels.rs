@@ -34,6 +34,7 @@ impl App {
                 .frame(Frame::new().fill(theme.panel))
                 .show(ui, |ui| self.sidebar(ui, theme));
         }
+        self.agent_panel(ui, theme);
         self.terminal_panel(ui, theme);
         if !self.tabs.is_empty() {
             Panel::top("tabs")
@@ -1067,6 +1068,17 @@ impl App {
                     let button = ui.add(egui::Button::new(text).frame(false));
                     if button.on_hover_text(hint).clicked() {
                         run = Some(HelpClick::Run(Command::ToggleTerminal));
+                    }
+                    let color = if self.agent.open {
+                        theme.text
+                    } else {
+                        theme.dim
+                    };
+                    let text = RichText::new("Agent").size(12.0).color(color);
+                    let hint = commands::keys_text(commands::entry(Command::ToggleAgent));
+                    let button = ui.add(egui::Button::new(text).frame(false));
+                    if button.on_hover_text(hint).clicked() {
+                        run = Some(HelpClick::Run(Command::ToggleAgent));
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         let (text, color) = self.status_text(theme);

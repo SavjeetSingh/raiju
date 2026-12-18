@@ -24,6 +24,11 @@
 - **Crash recovery**: unsaved text is copied to Raiju's own folder while you type, and
   offered back if Raiju didn't close normally.
 - **Settings** (Ctrl+,): look, font, tab size, word wrap and keyboard shortcuts.
+- **AI agent** (Ctrl+Shift+A): Claude reads the folder, changes files and runs commands.
+  Off until you turn it on for a folder, and it needs your own Claude account. Its changes
+  stay unsaved in open tabs with one button to undo them, and every command asks first.
+- **Claude Code**: “Open Claude Code” in the list of commands starts Anthropic's own program
+  in the terminal, where you sign in with your Claude plan. It saves its changes right away.
 - **Terminal** (Ctrl+`): runs PowerShell in the open folder, with tabs, the theme's
   colours, scrollback and full-screen programs. Ctrl+click opens a file or web address
   from the output. Ctrl+C copies when text is selected, and stops the program otherwise.
@@ -51,6 +56,7 @@ Go and C/C++ haven't been tried yet.
 | `src/app/assist.rs` | Definitions, uses, hover and suggestions |
 | `src/app/repairs.rs` | Renaming everywhere, tidying on save and quick fixes |
 | `src/app/commits.rs` | The Git panel, the list of branches, and the old text of one change |
+| `src/app/agent.rs` | The agent panel, and doing what Claude asks for |
 | `src/app/sides.rs` | Two files side by side |
 | `src/app/running.rs` | Running and testing the project |
 | `src/app/options.rs` | The settings window |
@@ -69,6 +75,9 @@ Go and C/C++ haven't been tried yet.
 | `src/recovery.rs` | Copies of unsaved text, in case Raiju crashes |
 | `src/wrap.rs` | Where long lines continue on the next row |
 | `src/branches.rs` | Git branches, pull and push |
+| `src/agent.rs` | Talks to Claude |
+| `src/shell.rs` | Runs one command for the agent, and stops all it started |
+| `src/keys.rs` | Keeps the key for Claude in Windows' own store |
 | `src/commands.rs` | The list of commands and their keys |
 | `src/syntax.rs` | Syntax colours |
 | `src/workspace.rs` | Listing and searching a folder |

@@ -94,10 +94,11 @@ impl EventListener for Listener {
 pub struct Program {
     pub name: String,
     shell: Option<Shell>,
+    /// It can change files at any time, and not only after Enter.
+    pub is_agent: bool,
 }
 
 impl Program {
-    #[cfg(any(windows, test))]
     pub fn new(name: &str, path: &Path, arguments: &[&str]) -> Self {
         let path = path.display().to_string();
         let path = if cfg!(windows) {
@@ -110,6 +111,7 @@ impl Program {
         Self {
             name: name.into(),
             shell: Some(Shell::new(path, arguments)),
+            is_agent: false,
         }
     }
 
@@ -136,6 +138,7 @@ impl Program {
         Self {
             name: name.to_string_lossy().into(),
             shell: None,
+            is_agent: false,
         }
     }
 }
@@ -254,7 +257,7 @@ impl Terminal {
                 _ => {}
             }
         }
-        self.output.swap(false, Ordering::Relaxed) && self.running
+        self.output.swap(false, Ordering::Relaxed) && (self.running || self.program.is_agent)
     }
 
     /// What to call it: the title its program chose, or else the shell's name.
@@ -270,6 +273,7 @@ impl Terminal {
             !title.trim().is_empty()
                 && !title.ends_with(".exe")
                 && !title.contains(&shell.to_lowercase())
+                && title.trim() != "claude"
         };
         self.title.as_ref().filter(useful).cloned().unwrap_or(own)
     }

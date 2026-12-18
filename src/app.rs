@@ -28,6 +28,7 @@ use crate::{
     workspace::{self, Found, Search, SearchOptions, Wake, Workspace},
 };
 
+pub mod agent;
 mod assist;
 mod commits;
 pub mod files;
@@ -158,6 +159,8 @@ pub struct Session {
     sidebar: Option<Sidebar>,
     /// Projects where the user turned code help on.
     code_help: Vec<SavedProject>,
+    /// Folders where the user turned the agent on.
+    agent: Vec<PathBuf>,
     format_on_save: bool,
     pub window: Option<(f32, f32)>,
     pub maximized: bool,
@@ -174,6 +177,7 @@ impl Default for Session {
             light: false,
             sidebar: Some(Sidebar::Files),
             code_help: Vec::new(),
+            agent: Vec::new(),
             format_on_save: true,
             window: None,
             maximized: false,
@@ -224,6 +228,7 @@ pub struct App {
     pub active: usize,
     beside: Option<Beside>,
     pub commits: Commits,
+    pub agent: agent::Agent,
     /// How to run the active file's project, and which file that was found for.
     runner: Option<(Option<PathBuf>, Option<Runner>)>,
     pub workspace: Option<Workspace>,
@@ -282,6 +287,7 @@ impl App {
             active: 0,
             beside: None,
             commits: Commits::default(),
+            agent: agent::Agent::new(session.agent.clone()),
             runner: None,
             workspace: None,
             sidebar: session.sidebar,
@@ -431,6 +437,7 @@ impl App {
             light: self.light,
             sidebar: self.sidebar,
             code_help: self.code_help.to_save(),
+            agent: self.agent.allowed.clone(),
             format_on_save: self.format_on_save,
             window: self.window,
             maximized: self.maximized,
@@ -460,6 +467,7 @@ impl App {
         self.tree = Tree::default();
         self.search.search = None;
         self.commits = Commits::default();
+        self.agent.start_over();
         self.runner = None;
         self.workspace = Some(Workspace::open(folder, self.wake.clone()));
         self.code_help.files_changed();
@@ -617,6 +625,10 @@ impl App {
 
     fn write(&mut self, index: usize, path: &Path) -> bool {
         let is_new = !path.exists();
+        // The agent can make a file in a folder that doesn't exist yet.
+        if is_new && let Some(folder) = path.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
         match self.tabs[index].document.save_as(path) {
             Ok(()) => {
                 self.code_help.saved(path);
@@ -814,6 +826,8 @@ impl App {
                 self.sidebar = Some(Sidebar::Git);
             }
             Command::ShowProblems => self.sidebar = Some(Sidebar::Problems),
+            Command::ToggleAgent => self.toggle_agent(),
+            Command::NewChat => self.new_chat(),
             Command::Pull => self.pull(),
             Command::Push => self.push(),
             Command::SwitchBranch => self.pick_branch(),
@@ -832,6 +846,7 @@ impl App {
             }
             Command::ToggleTerminal => self.toggle_terminal(ctx),
             Command::NewTerminal => self.new_terminal(),
+            Command::OpenClaudeCode => self.open_claude_code(),
             Command::CloseTerminal => self.close_terminal(self.terminals.active),
             Command::ToggleTheme => {
                 self.light = !self.light;
@@ -1382,6 +1397,7 @@ impl App {
         self.record_keys(&ctx);
         self.shortcuts(&ctx);
         self.update_commits();
+        self.update_agent();
         for index in [Some(self.active), self.other_side()].into_iter().flatten() {
             if let Some(tab) = self.tabs.get_mut(index) {
                 tab.changes.update(&tab.document, &self.wake);
