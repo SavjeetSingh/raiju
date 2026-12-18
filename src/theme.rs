@@ -1,6 +1,6 @@
 //! Colours and fonts.
 
-use std::{fs, sync::Arc};
+use std::{fs, path::PathBuf, sync::Arc};
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
@@ -206,21 +206,57 @@ impl Theme {
     }
 }
 
-/// Prefers the fonts already on the computer, with egui's own as the fallback.
-pub fn load_fonts(ctx: &egui::Context) {
+/// Fonts for code that Raiju can use when they are installed, best first. In all of them,
+/// every letter is equally wide.
+const CODE_FONTS: &[(&str, &str)] = &[
+    ("Cascadia Mono", "CascadiaMono.ttf"),
+    ("Cascadia Code", "CascadiaCode.ttf"),
+    ("Consolas", "consola.ttf"),
+    ("JetBrains Mono", "JetBrainsMono-Regular.ttf"),
+    ("Fira Code", "FiraCode-Regular.ttf"),
+    ("Fira Mono", "FiraMono-Regular.ttf"),
+    ("Source Code Pro", "SourceCodePro-Regular.ttf"),
+    ("IBM Plex Mono", "IBMPlexMono-Regular.ttf"),
+    ("Hack", "Hack-Regular.ttf"),
+    ("Lucida Console", "lucon.ttf"),
+    ("Courier New", "cour.ttf"),
+];
+
+/// Where Windows keeps fonts: for everyone, and for this user.
+fn font_folders() -> Vec<PathBuf> {
+    let windows = std::env::var_os("WINDIR").unwrap_or("C:\\Windows".into());
+    let mut folders = vec![PathBuf::from(windows).join("Fonts")];
+    if let Some(own) = std::env::var_os("LOCALAPPDATA") {
+        folders.push(PathBuf::from(own).join("Microsoft\\Windows\\Fonts"));
+    }
+    folders
+}
+
+fn font_file(name: &str) -> Option<PathBuf> {
+    let files = font_folders().into_iter().map(|folder| folder.join(name));
+    files.into_iter().find(|file| file.is_file())
+}
+
+pub fn installed_fonts() -> Vec<&'static str> {
+    let installed = |(_, file): &&(&str, &str)| font_file(file).is_some();
+    let fonts = CODE_FONTS.iter().filter(installed);
+    fonts.map(|(name, _)| *name).collect()
+}
+
+/// Prefers the fonts already on the computer, with egui's own as the fallback. `code` is
+/// the font that the user chose, if any.
+pub fn load_fonts(ctx: &egui::Context, code: Option<&str>) {
     let mut fonts = FontDefinitions::default();
-    let folder = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()) + "\\Fonts\\";
+    let chosen = CODE_FONTS.iter().filter(|(name, _)| Some(*name) == code);
+    let code: Vec<&str> = chosen.chain(CODE_FONTS).map(|(_, file)| *file).collect();
     let wanted = [
-        (
-            FontFamily::Monospace,
-            &["CascadiaMono.ttf", "consola.ttf"][..],
-        ),
-        (FontFamily::Proportional, &["segoeui.ttf"][..]),
+        (FontFamily::Monospace, code),
+        (FontFamily::Proportional, vec!["segoeui.ttf"]),
     ];
     for (family, names) in wanted {
         let found = names
-            .iter()
-            .find_map(|name| Some((*name, fs::read(folder.clone() + name).ok()?)));
+            .into_iter()
+            .find_map(|name| Some((name, fs::read(font_file(name)?).ok()?)));
         if let Some((name, data)) = found {
             fonts
                 .font_data
@@ -233,7 +269,7 @@ pub fn load_fonts(ctx: &egui::Context) {
         }
     }
     // Signs that the others lack, such as the crosses and ticks that tools print.
-    if let Ok(data) = fs::read(folder + "seguisym.ttf") {
+    if let Some(Ok(data)) = font_file("seguisym.ttf").map(fs::read) {
         let data = Arc::new(FontData::from_owned(data));
         fonts.font_data.insert("signs".into(), data);
         for family in fonts.families.values_mut() {

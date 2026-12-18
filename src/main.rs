@@ -11,14 +11,22 @@
 //! - `complete.rs`  suggestions while typing
 //! - `hover.rs`     what to show about the name under the pointer
 //! - `terminal.rs`  runs a shell, and `screen.rs` draws it
-//! - `git.rs`       marks lines that changed since the last commit
+//! - `settings.rs`  what the user chose, and their own keys
+//! - `recovery.rs`  keeps copies of unsaved text, in case of a crash
+//! - `git.rs`       marks lines that changed since the last commit, and commits
+//! - `branches.rs`  pulls, pushes and switches Git branches
+//! - `agent.rs`     talks to Claude; `app/agent.rs` does what it asks for
+//! - `shell.rs`     runs one command for it, and `keys.rs` keeps the user's key
 //! - `app.rs`       what the commands do
 //! - `view.rs`      draws the text and handles typing
+//! - `wrap.rs`      splits long lines into rows
 //! - `panels.rs`    draws everything around the text
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod app;
+mod branches;
 mod code_help;
 mod commands;
 mod complete;
@@ -26,15 +34,20 @@ mod document;
 mod edits;
 mod git;
 mod hover;
+mod keys;
 mod panels;
+mod recovery;
 mod screen;
 mod server;
+mod settings;
+mod shell;
 mod syntax;
 mod terminal;
 mod theme;
 mod tools;
 mod view;
 mod workspace;
+mod wrap;
 
 use std::path::PathBuf;
 

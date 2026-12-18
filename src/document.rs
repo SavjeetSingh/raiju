@@ -2,6 +2,7 @@
 //! Nothing here knows about windows or drawing.
 
 use std::{
+    cell::Cell,
     fs,
     io::{self, Write},
     ops::Range,
@@ -10,10 +11,23 @@ use std::{
 };
 
 use ropey::{Rope, RopeSlice};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
-pub const TAB_WIDTH: usize = 4;
+thread_local! {
+    /// Everything that counts cells runs on the main thread.
+    static TAB_WIDTH: Cell<usize> = const { Cell::new(4) };
+}
+
+/// How many cells a tab takes. Also the size of one step in a file that has none yet.
+pub fn tab_width() -> usize {
+    TAB_WIDTH.get()
+}
+
+pub fn set_tab_width(width: usize) {
+    TAB_WIDTH.set(width.clamp(1, 16));
+}
 
 /// A cursor, or a selection when `anchor` and `head` differ. Both are character positions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +45,10 @@ impl Selection {
             head,
             goal: None,
         }
+    }
+
+    pub fn goal(&self) -> Option<usize> {
+        self.goal
     }
 
     pub fn caret(at: usize) -> Self {
@@ -128,6 +146,14 @@ pub struct Problem {
 /// What the file looked like on disk when we last read or wrote it.
 type DiskStamp = Option<(SystemTime, u64)>;
 
+/// What has to be remembered about a file, besides its text, to save it the same way.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Format {
+    crlf: bool,
+    bom: bool,
+    stamp: DiskStamp,
+}
+
 pub struct Document {
     pub path: Option<PathBuf>,
     rope: Rope,
@@ -146,6 +172,8 @@ pub struct Document {
     pub revision: u64,
     changed_from: Option<usize>,
     pub problems: Vec<Problem>,
+    /// Folded blocks, from the end of the line that stays to the end of the last hidden one.
+    folds: Vec<Range<usize>>,
     /// The text was read again, so `problems` must be filled in again.
     pub problems_outdated: bool,
 }
@@ -181,6 +209,7 @@ impl Document {
             revision: 0,
             changed_from: Some(0),
             problems: Vec::new(),
+            folds: Vec::new(),
             problems_outdated: true,
         }
     }
@@ -249,6 +278,24 @@ impl Document {
             fs::set_permissions(temporary, existing.permissions())?;
         }
         fs::rename(temporary, target)
+    }
+
+    pub fn format(&self) -> Format {
+        Format {
+            crlf: self.crlf,
+            bom: self.bom,
+            stamp: self.stamp,
+        }
+    }
+
+    /// Puts back text that was never saved. It keeps what the file looked like on disk
+    /// back then, so saving still notices if another program changed it since.
+    pub fn bring_back(&mut self, text: &str, format: Format) {
+        self.crlf = format.crlf;
+        self.bom = format.bom;
+        self.stamp = format.stamp;
+        self.replace_ranges(vec![(0..self.len(), text.to_string())]);
+        self.select(0, 0);
     }
 
     /// True when another program changed the file since we last read or wrote it.
@@ -602,6 +649,21 @@ impl Document {
         self.set_selections(moved);
     }
 
+    /// Moves every cursor to a place that was worked out on screen, with its goal.
+    pub fn place_heads(&mut self, heads: Vec<(usize, usize)>, extend: bool) {
+        let moved = self
+            .selections
+            .iter()
+            .zip(heads)
+            .map(|(s, (head, goal))| Selection {
+                anchor: if extend { s.anchor } else { head },
+                head,
+                goal: Some(goal),
+            })
+            .collect();
+        self.set_selections(moved);
+    }
+
     fn vertical(&self, s: &Selection, count: usize, down: bool) -> (usize, Option<usize>) {
         let (line, column) = self.position(s.head);
         let goal = s.goal.unwrap_or_else(|| self.cell_of(line, column));
@@ -886,6 +948,135 @@ impl Document {
         None
     }
 
+    // ---- Folding ----
+
+    /// How far a line is indented, or `None` if it is blank.
+    fn depth(&self, line: usize) -> Option<usize> {
+        let space = self.leading_space(line);
+        (space < self.line_len(line)).then(|| self.cell_of(line, space))
+    }
+
+    /// Whether the lines below are indented further, and so belong to this one.
+    pub fn can_fold(&self, line: usize) -> bool {
+        const BLANK: usize = 100;
+        let Some(depth) = self.depth(line) else {
+            return false;
+        };
+        let below = (line + 1..self.line_count()).take(BLANK);
+        below
+            .filter_map(|line| self.depth(line))
+            .next()
+            .is_some_and(|next| next > depth)
+    }
+
+    /// The last line of the block that starts at `line`.
+    fn block_end(&self, line: usize) -> Option<usize> {
+        let depth = self.depth(line).filter(|_| self.can_fold(line))?;
+        let mut last = line;
+        for below in line + 1..self.line_count() {
+            match self.depth(below) {
+                Some(next) if next > depth => last = below,
+                Some(_) => break,
+                None => {}
+            }
+        }
+        (last > line).then_some(last)
+    }
+
+    pub fn is_folded(&self, line: usize) -> bool {
+        let end = self.line_end(line);
+        self.folds.iter().any(|fold| fold.start == end)
+    }
+
+    /// Folds or unfolds the block that starts at `line`, or else the one around it.
+    pub fn toggle_fold(&mut self, line: usize) {
+        let end = self.line_end(line);
+        let before = self.folds.len();
+        self.folds.retain(|fold| fold.start != end);
+        if self.folds.len() < before {
+            return;
+        }
+        let around = || {
+            let depth = self.depth(line)?;
+            let outer = |above: &usize| self.depth(*above).is_some_and(|other| other < depth);
+            (0..line).rev().find(outer)
+        };
+        let header = match self.can_fold(line) {
+            true => Some(line),
+            false => around(),
+        };
+        if let Some(header) = header {
+            self.fold(header);
+        }
+        self.leave_folds();
+    }
+
+    /// Folds every outermost block.
+    pub fn fold_all(&mut self) {
+        self.folds.clear();
+        let mut line = 0;
+        while line < self.line_count() {
+            line = self.fold(line).unwrap_or(line) + 1;
+        }
+        self.leave_folds();
+    }
+
+    pub fn unfold_all(&mut self) {
+        self.folds.clear();
+    }
+
+    fn fold(&mut self, line: usize) -> Option<usize> {
+        let last = self.block_end(line)?;
+        self.folds.push(self.line_end(line)..self.line_end(last));
+        Some(last)
+    }
+
+    /// Takes cursors out of hidden lines, to the line that still shows.
+    fn leave_folds(&mut self) {
+        let out = |at: usize| {
+            let around = self.folds.iter().filter(|fold| inside_fold(fold, at));
+            around.map(|fold| fold.start).min()
+        };
+        let moved: Vec<Selection> = self
+            .selections
+            .iter()
+            .map(|s| match (out(s.anchor), out(s.head)) {
+                (None, None) => *s,
+                (_, Some(head)) => Selection::caret(head),
+                (Some(_), None) => Selection::caret(s.head),
+            })
+            .collect();
+        if moved != self.selections {
+            self.set_selections(moved);
+        }
+    }
+
+    /// Opens every fold that has a cursor in it.
+    pub fn unfold_cursors(&mut self) {
+        let heads = &self.selections;
+        self.folds
+            .retain(|fold| !heads.iter().any(|s| inside_fold(fold, s.head)));
+    }
+
+    /// The hidden lines, in order.
+    pub fn hidden(&self) -> Vec<Range<usize>> {
+        let mut hidden: Vec<Range<usize>> = self
+            .folds
+            .iter()
+            .map(|fold| self.line_of(fold.start) + 1..self.line_of(fold.end) + 1)
+            .filter(|lines| !lines.is_empty())
+            .collect();
+        hidden.sort_by_key(|lines| lines.start);
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(hidden.len());
+        for lines in hidden {
+            match merged.last_mut() {
+                Some(last) if lines.start <= last.end => last.end = last.end.max(lines.end),
+                _ => merged.push(lines),
+            }
+        }
+        merged
+    }
+
     // ---- Editing ----
 
     /// Replaces text. Every change to the document goes through here.
@@ -918,6 +1109,16 @@ impl Document {
             };
             problem.range = start_now..end_now.max(start_now);
         }
+        // A change in hidden lines opens them, so that nothing changes out of sight.
+        self.folds.retain_mut(|fold| {
+            let untouched = edits.iter().all(|edit| {
+                let before = edit.range.end < fold.start
+                    || (edit.range.end == fold.start && !edit.text.contains('\n'));
+                before || edit.range.start > fold.end
+            });
+            *fold = position_after(edits, fold.start)..position_after(edits, fold.end);
+            untouched
+        });
         for edit in edits.iter().rev() {
             self.rope.remove(edit.range.clone());
             self.rope.insert(edit.range.start, &edit.text);
@@ -1378,7 +1579,7 @@ impl Document {
 
     pub fn outdent(&mut self) {
         let width = if self.indent == "\t" {
-            TAB_WIDTH
+            tab_width()
         } else {
             self.indent.len()
         };
@@ -1448,6 +1649,32 @@ impl Document {
         self.change(edits, None, Kind::Other);
     }
 
+    /// Replaces whole lines with others. Either can be none at all.
+    pub fn replace_lines(&mut self, lines: Range<usize>, new: &[&str]) {
+        let mut text = new.join("\n");
+        let count = self.line_count();
+        let range = if lines.is_empty() {
+            if new.is_empty() {
+                return;
+            }
+            if lines.start < count {
+                text.push('\n');
+                let at = self.line_start(lines.start);
+                at..at
+            } else {
+                text.insert(0, '\n');
+                self.len()..self.len()
+            }
+        } else if !new.is_empty() {
+            self.line_start(lines.start)..self.line_end(lines.end - 1)
+        } else if lines.end == count && lines.start > 0 {
+            self.line_end(lines.start - 1)..self.len()
+        } else {
+            self.line_start(lines.start)..self.line_range(lines.end - 1).end
+        };
+        self.replace_ranges(vec![(range, text)]);
+    }
+
     /// Makes several edits as one step, leaving the cursor after the one that ends at `at`.
     pub fn complete(&mut self, mut edits: Vec<(Range<usize>, String)>, at: usize) {
         edits.sort_by_key(|(range, _)| range.start);
@@ -1479,10 +1706,16 @@ fn class(c: char) -> Class {
 
 pub fn cell_width(c: char, cell: usize) -> usize {
     if c == '\t' {
-        TAB_WIDTH - cell % TAB_WIDTH
+        let width = tab_width();
+        width - cell % width
     } else {
         1
     }
+}
+
+/// The end of the line that stays is still in view.
+fn inside_fold(fold: &Range<usize>, at: usize) -> bool {
+    fold.start < at && at <= fold.end
 }
 
 fn deletion(range: Range<usize>) -> Edit {
@@ -1544,6 +1777,9 @@ fn detect_indent(rope: &Rope) -> String {
             }
             _ => {}
         }
+    }
+    if counts[2] + counts[4] + counts[8] == 0 {
+        return " ".repeat(tab_width());
     }
     let width = [8, 2, 4]
         .into_iter()

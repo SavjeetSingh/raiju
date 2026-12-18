@@ -73,7 +73,7 @@ impl App {
         }
     }
 
-    fn open_place(&mut self, path: &Path, place: &Place) {
+    pub(super) fn open_place(&mut self, path: &Path, place: &Place) {
         self.remember_place();
         if self.open_file(path)
             && let Some(tab) = self.tabs.get_mut(self.active)
@@ -83,6 +83,19 @@ impl App {
             tab.reveal(Reveal::Centre);
         }
         self.focus_editor = true;
+    }
+
+    /// Goes to a problem from the list. An open file knows where it has moved to since.
+    pub fn open_problem(&mut self, path: &Path, place: &Place) {
+        let moved = self.tab_of(path).and_then(|index| {
+            let document = &self.tabs[index].document;
+            let problem = document.problems.iter().find(|it| it.place == *place)?;
+            Some(document.position(problem.range.start))
+        });
+        match moved {
+            Some((line, column)) => self.open_at(path, line, column, 0),
+            None => self.open_place(path, place),
+        }
     }
 
     // ---- Definitions and uses ----
@@ -168,6 +181,7 @@ impl App {
         }
         self.search.query = word;
         self.search.error = None;
+        self.search.pattern = None;
         self.search.search = Some(Search::listing(files, self.wake.clone()));
         self.sidebar = Some(Sidebar::Search);
     }

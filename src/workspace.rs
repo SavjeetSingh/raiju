@@ -19,7 +19,7 @@ use regex::{Regex, RegexBuilder};
 use crate::document::{Document, Place};
 
 const MOST_FILES: usize = 200_000;
-const MOST_RESULTS: usize = 2_000;
+pub const MOST_RESULTS: usize = 2_000;
 const LARGEST_SEARCHED_FILE: u64 = 10_000_000;
 
 /// Called from background threads when there is something new to show.

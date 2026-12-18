@@ -30,6 +30,23 @@ pub enum What {
     },
 }
 
+/// Windows refuses while something reads in the folder, such as Raiju's own list of files.
+/// That is over in a moment.
+fn rename_patiently(old: &Path, new: &Path) -> std::io::Result<()> {
+    // "Access denied" and "used by another process".
+    let is_busy =
+        |error: &std::io::Error| cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32));
+    for _ in 0..20 {
+        match fs::rename(old, new) {
+            Err(error) if is_busy(&error) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    fs::rename(old, new)
+}
+
 impl App {
     pub fn ask_name(&mut self, what: What) {
         let text = match &what {
@@ -132,7 +149,7 @@ impl App {
         } else {
             refuse_existing(new)
         };
-        free.and_then(|()| fs::rename(old, new))
+        free.and_then(|()| rename_patiently(old, new))
             .map_err(|error| reason("rename", old, &error))?;
 
         let update = |path: &mut PathBuf| {

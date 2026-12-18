@@ -22,6 +22,8 @@ If lessons resume, the code they use is in `examples/terminal` (lessons say `src
   are in `works_in_terminal` in `commands.rs`.
 - Closing a terminal, or Raiju, must stop everything that runs in it.
 - Add a language for code help in `tools.rs`.
+- The AI agent stays off until the user turns it on for a folder. It never saves a file or
+  runs a command without a click, and never reads hidden files or files that Git ignores.
 - Deleting a file always asks first and uses the recycle bin.
 
 ## Checks

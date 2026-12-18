@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    document::{Document, Place, Problem, TAB_WIDTH, Units},
+    document::{Document, Place, Problem, Units, tab_width},
     server::{Incoming, Server, from_uri, to_uri},
     tools::{TOOLS, Tool},
     view::Tab,
@@ -288,7 +288,7 @@ impl CodeHelp {
             Question::Format => {
                 let width = document.indent_width();
                 params["options"] = json!({
-                    "tabSize": width.unwrap_or(TAB_WIDTH), "insertSpaces": width.is_some(),
+                    "tabSize": width.unwrap_or(tab_width()), "insertSpaces": width.is_some(),
                 });
                 "textDocument/formatting"
             }
@@ -395,6 +395,17 @@ impl CodeHelp {
             return Some((report.path.clone(), first?));
         }
         place(*mine.first()?)
+    }
+
+    /// Every file with problems, in every project that is open.
+    pub fn problems(&self) -> Vec<(&Path, &[Problem])> {
+        let reports = self.running.iter().flat_map(|one| one.reports.values());
+        let mut found: Vec<(&Path, &[Problem])> = reports
+            .filter(|report| !report.problems.is_empty())
+            .map(|report| (report.path.as_path(), report.problems.as_slice()))
+            .collect();
+        found.sort_by_key(|(path, _)| *path);
+        found
     }
 
     pub fn saved(&mut self, path: &Path) {

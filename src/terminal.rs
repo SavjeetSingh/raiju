@@ -94,10 +94,11 @@ impl EventListener for Listener {
 pub struct Program {
     pub name: String,
     shell: Option<Shell>,
+    /// It can change files at any time, and not only after Enter.
+    pub is_agent: bool,
 }
 
 impl Program {
-    #[cfg(any(windows, test))]
     pub fn new(name: &str, path: &Path, arguments: &[&str]) -> Self {
         let path = path.display().to_string();
         let path = if cfg!(windows) {
@@ -110,6 +111,7 @@ impl Program {
         Self {
             name: name.into(),
             shell: Some(Shell::new(path, arguments)),
+            is_agent: false,
         }
     }
 
@@ -136,6 +138,7 @@ impl Program {
         Self {
             name: name.to_string_lossy().into(),
             shell: None,
+            is_agent: false,
         }
     }
 }
@@ -152,6 +155,8 @@ pub struct Terminal {
     /// It ended in the normal way, so nothing is left to see.
     pub finished: bool,
     pub view: screen::View,
+    /// Raiju ran the project here, and the user typed nothing since.
+    pub for_project: bool,
     title: Option<String>,
     /// The last thing typed was Enter, so a command may be running.
     running: bool,
@@ -212,6 +217,7 @@ impl Terminal {
             ended: None,
             finished: false,
             view: screen::View::default(),
+            for_project: false,
             title: None,
             running: false,
             used: false,
@@ -251,7 +257,7 @@ impl Terminal {
                 _ => {}
             }
         }
-        self.output.swap(false, Ordering::Relaxed) && self.running
+        self.output.swap(false, Ordering::Relaxed) && (self.running || self.program.is_agent)
     }
 
     /// What to call it: the title its program chose, or else the shell's name.
@@ -267,6 +273,7 @@ impl Terminal {
             !title.trim().is_empty()
                 && !title.ends_with(".exe")
                 && !title.contains(&shell.to_lowercase())
+                && title.trim() != "claude"
         };
         self.title.as_ref().filter(useful).cloned().unwrap_or(own)
     }
@@ -296,11 +303,19 @@ impl Terminal {
         let text = text.into();
         self.running = text.contains(&b'\r');
         self.used |= self.running;
+        // Stopping the program with Ctrl+C doesn't make it the user's own.
+        self.for_project &= text == b"\x03";
         let mut term = self.term.lock();
         term.selection = None;
         term.scroll_display(Scroll::Bottom);
         drop(term);
         self.send(text);
+    }
+
+    /// Runs a command for the user.
+    pub fn run(&mut self, command: &str) {
+        self.type_text(format!("{command}\r"));
+        self.for_project = true;
     }
 
     pub fn paste(&mut self, text: &str) {
