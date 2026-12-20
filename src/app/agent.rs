@@ -13,6 +13,7 @@ use super::*;
 use crate::{
     agent::{Call, Chat, Event as News, Kind, Outcome},
     commands, keys,
+    panels::main_button,
     shell::{Finished, Shell},
     workspace::{Workspace, path_key},
 };
@@ -783,8 +784,8 @@ impl App {
         Frame::new()
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
-                let text = RichText::new("Turn on for this folder").color(theme.accent);
-                allow = ui.button(text).clicked();
+                let button = main_button("Turn on for this folder", theme.accent, theme);
+                allow = ui.add(button).clicked();
             });
         note(
             ui,
@@ -836,8 +837,7 @@ impl App {
                             ui.disable();
                         }
                         let name = if unsaved { "Save all and run" } else { "Run" };
-                        let text = RichText::new(name).color(theme.accent);
-                        if ui.button(text).clicked() {
+                        if ui.add(main_button(name, theme.accent, theme)).clicked() {
                             answer = Some(true);
                         }
                         if ui.button("Don't run").clicked() {
@@ -997,7 +997,7 @@ fn show_said(ui: &mut Ui, index: usize, said: &Said, theme: &Theme) -> Option<Pa
         Said::User(text) => {
             Frame::new()
                 .fill(theme.raised)
-                .corner_radius(CornerRadius::same(6))
+                .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());

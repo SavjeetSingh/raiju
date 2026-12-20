@@ -89,7 +89,7 @@ impl Driver {
         let (line, column) = document.position(document.primary().head);
         let font = egui::FontId::monospace(self.app.size);
         let (letter, row) = self.ctx.fonts_mut(|f| {
-            let row = (f.row_height(&font) * 1.3).round();
+            let row = crate::view::row_height(font.size);
             (f.glyph_width(&font, '0'), row)
         });
         let x = (6.0 + column as f32 + 0.5) * letter;
@@ -443,7 +443,7 @@ fn clicking_places_cursors_even_after_tabs() {
     let (letter, row) = d.ctx.fonts_mut(|f| {
         (
             f.glyph_width(&font, '0'),
-            (f.row_height(&font) * 1.3).round(),
+            crate::view::row_height(font.size),
         )
     });
     // The line numbers take 6 letters and a tab takes 4, so this is just after "a".
@@ -533,7 +533,7 @@ fn problems_are_drawn_and_explained() {
 
     let font = egui::FontId::monospace(d.app.size);
     let (letter, row) = d.ctx.fonts_mut(|f| {
-        let row = (f.row_height(&font) * 1.3).round();
+        let row = crate::view::row_height(font.size);
         (f.glyph_width(&font, '0'), row)
     });
     let mut point = |line: f32, column: f32| {
@@ -749,7 +749,7 @@ fn real_rust_analyzer_answers_questions() {
     d.app.tabs[0].document.select(0, 0);
     let font = egui::FontId::monospace(d.app.size);
     let (letter, row) = d.ctx.fonts_mut(|f| {
-        let row = (f.row_height(&font) * 1.3).round();
+        let row = crate::view::row_height(font.size);
         (f.glyph_width(&font, '0'), row)
     });
     let place = pos2(
@@ -1668,7 +1668,7 @@ impl Driver {
     fn cell(&mut self) -> (f32, f32) {
         let font = egui::FontId::monospace(self.app.size);
         self.ctx.fonts_mut(|f| {
-            let row = (f.row_height(&font) * 1.3).round();
+            let row = crate::view::row_height(font.size);
             (f.glyph_width(&font, '0'), row)
         })
     }

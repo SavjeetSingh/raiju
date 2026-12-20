@@ -44,98 +44,99 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-/// Night sky with one lightning-yellow accent.
+/// Quiet graphite. Amber is only for the cursor and for what matters most.
 pub static STORM: Theme = Theme {
     dark: true,
-    editor: rgb(0x10141c),
-    panel: rgb(0x0b0e14),
-    raised: rgb(0x1a202c),
-    border: rgb(0x1f2633),
-    text: rgb(0xd5dae5),
-    dim: rgb(0x8a94a8),
-    faint: rgb(0x4a5468),
-    accent: rgb(0xffd166),
-    selection: rgb(0x2a3f5f),
-    current_line: rgb(0x161b26),
-    found: rgb(0x4a4020),
-    found_current: rgb(0x8a6d1c),
-    error: rgb(0xff7b86),
-    warning: rgb(0xe0a94a),
-    added: rgb(0x5fa868),
-    changed: rgb(0x4f86d9),
+    editor: rgb(0x17181b),
+    panel: rgb(0x121316),
+    raised: rgb(0x1f2125),
+    border: rgb(0x292b30),
+    text: rgb(0xd0d3d8),
+    dim: rgb(0x8d929b),
+    faint: rgb(0x5a5f68),
+    accent: rgb(0xdcae5a),
+    selection: rgb(0x2c3a50),
+    current_line: rgb(0x1c1e22),
+    found: rgb(0x3d3726),
+    found_current: rgb(0x6a5626),
+    error: rgb(0xd9737a),
+    warning: rgb(0xc99a55),
+    added: rgb(0x5f9068),
+    changed: rgb(0x5b7fae),
     ansi: [
-        rgb(0x2a3242),
-        rgb(0xff7b86),
-        rgb(0x9fd49a),
-        rgb(0xffd166),
-        rgb(0x82b4ff),
-        rgb(0xc3a1f5),
-        rgb(0x7fd4d0),
-        rgb(0xc5ccd9),
-        rgb(0x66728a),
-        rgb(0xff9aa3),
-        rgb(0xb9e6b4),
-        rgb(0xffe08f),
-        rgb(0xa9ccff),
-        rgb(0xd8c0fb),
-        rgb(0xa3e8e4),
-        rgb(0xf2f5fa),
+        rgb(0x2a2d33),
+        rgb(0xd9737a),
+        rgb(0x93ad84),
+        rgb(0xd3ab62),
+        rgb(0x84a3d0),
+        rgb(0xaa97c6),
+        rgb(0x7fb0b0),
+        rgb(0xc3c7cd),
+        rgb(0x6d727b),
+        rgb(0xe8949a),
+        rgb(0xadc59f),
+        rgb(0xe5c486),
+        rgb(0xa6bfe4),
+        rgb(0xc4b4dc),
+        rgb(0x9ecaca),
+        rgb(0xeef0f2),
     ],
-    comment: rgb(0x6b778d),
-    string: rgb(0x9fd49a),
-    number: rgb(0xf2a97e),
-    keyword: rgb(0xc3a1f5),
-    kind: rgb(0x7fd4d0),
-    function: rgb(0x82b4ff),
-    attribute: rgb(0xe8b86b),
-    punctuation: rgb(0x9aa5ba),
+    comment: rgb(0x747983),
+    string: rgb(0x9db08a),
+    number: rgb(0xcfa27c),
+    keyword: rgb(0x8fa9d6),
+    kind: rgb(0x8bb5b4),
+    function: rgb(0xe4e1d6),
+    attribute: rgb(0xb3a27f),
+    punctuation: rgb(0x8d929b),
 };
 
+/// The same restraint on white paper.
 pub static DAYLIGHT: Theme = Theme {
     dark: false,
-    editor: rgb(0xfdfdfb),
-    panel: rgb(0xf1f1ed),
+    editor: rgb(0xffffff),
+    panel: rgb(0xf5f5f6),
     raised: rgb(0xffffff),
-    border: rgb(0xdcdcd5),
-    text: rgb(0x262b36),
-    dim: rgb(0x5d6575),
-    faint: rgb(0xa3a9b5),
-    accent: rgb(0x9a6700),
-    selection: rgb(0xc4dbfb),
-    current_line: rgb(0xf4f4ef),
-    found: rgb(0xfdeeb5),
-    found_current: rgb(0xfbcf4f),
-    error: rgb(0xc2303f),
-    warning: rgb(0xb07400),
-    added: rgb(0x4ca25a),
-    changed: rgb(0x3f7fd6),
+    border: rgb(0xdfe0e3),
+    text: rgb(0x24262b),
+    dim: rgb(0x63676f),
+    faint: rgb(0xa8abb2),
+    accent: rgb(0x8f6212),
+    selection: rgb(0xcfdef2),
+    current_line: rgb(0xf6f6f8),
+    found: rgb(0xf6ebc8),
+    found_current: rgb(0xecd07c),
+    error: rgb(0xb3363f),
+    warning: rgb(0x9a6a12),
+    added: rgb(0x5d9a68),
+    changed: rgb(0x5d86bd),
     // "White" is dark here, because programs use it for text.
     ansi: [
-        rgb(0x262b36),
-        rgb(0xc2303f),
-        rgb(0x2b7a3d),
-        rgb(0x9a6700),
-        rgb(0x1f5fc4),
-        rgb(0x7a3fc4),
-        rgb(0x0f7373),
-        rgb(0x535b6b),
-        rgb(0x7d8594),
-        rgb(0xa81f2e),
-        rgb(0x1f6630),
-        rgb(0x7f5500),
-        rgb(0x174da3),
-        rgb(0x642fa6),
-        rgb(0x0a5c5c),
-        rgb(0x262b36),
+        rgb(0x24262b),
+        rgb(0xb3363f),
+        rgb(0x4a6b35),
+        rgb(0x8f6212),
+        rgb(0x2f5ba0),
+        rgb(0x6d4c9c),
+        rgb(0x246a6c),
+        rgb(0x555960),
+        rgb(0x7d8189),
+        rgb(0x97262f),
+        rgb(0x3b5829),
+        rgb(0x745008),
+        rgb(0x234a88),
+        rgb(0x583b82),
+        rgb(0x1a5658),
+        rgb(0x24262b),
     ],
-    comment: rgb(0x6f7785),
-    string: rgb(0x2b7a3d),
-    number: rgb(0xb3511d),
-    keyword: rgb(0x7a3fc4),
-    kind: rgb(0x0f7373),
-    function: rgb(0x1f5fc4),
-    attribute: rgb(0x8f6200),
-    punctuation: rgb(0x535b6b),
+    comment: rgb(0x747880),
+    string: rgb(0x4a6b35),
+    number: rgb(0x97541f),
+    keyword: rgb(0x2f5ba0),
+    kind: rgb(0x246a6c),
+    function: rgb(0x16181c),
+    attribute: rgb(0x776033),
+    punctuation: rgb(0x63676f),
 };
 
 impl Theme {
@@ -166,14 +167,20 @@ impl Theme {
         visuals.override_text_color = Some(self.text);
         visuals.hyperlink_color = self.accent;
         visuals.selection.bg_fill = self.selection;
-        visuals.selection.stroke = Stroke::new(1.0, self.accent);
-        let radius = CornerRadius::same(5);
+        visuals.selection.stroke = Stroke::new(1.0, self.dim);
+        // Letters are drawn as thin as the font wants. By default they are made bolder.
+        visuals.text_options.color_transfer_function = if self.dark {
+            egui::epaint::FontColorTransferFunction::Gamma(0.9)
+        } else {
+            egui::epaint::FontColorTransferFunction::Gamma(0.75)
+        };
+        let radius = CornerRadius::same(4);
         let widgets = &mut visuals.widgets;
         for (style, fill, border) in [
             (&mut widgets.noninteractive, self.panel, self.border),
             (&mut widgets.inactive, self.raised, self.border),
-            (&mut widgets.hovered, self.selection, self.faint),
-            (&mut widgets.active, self.selection, self.accent),
+            (&mut widgets.hovered, self.border, self.faint),
+            (&mut widgets.active, self.border, self.faint),
             (&mut widgets.open, self.raised, self.border),
         ] {
             style.bg_fill = fill;
@@ -183,22 +190,32 @@ impl Theme {
             style.corner_radius = radius;
             style.expansion = 0.0;
         }
+        // Tick boxes look sunken, and the edge of a button shows on every background.
+        widgets.inactive.bg_fill = self.editor;
+        let edge = if self.dark { 0.6 } else { 0.8 };
+        widgets.inactive.bg_stroke.color = self.faint.gamma_multiply(edge);
         ctx.set_theme(if self.dark {
             egui::Theme::Dark
         } else {
             egui::Theme::Light
         });
+        // Windows draws the title bar, and has to be told.
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if self.dark {
+            egui::SystemTheme::Dark
+        } else {
+            egui::SystemTheme::Light
+        }));
         ctx.all_styles_mut(|style| {
             style.visuals = visuals.clone();
             style.animation_time = 0.0;
             style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-            style.spacing.button_padding = egui::vec2(9.0, 4.0);
+            style.spacing.button_padding = egui::vec2(10.0, 4.0);
             style.interaction.selectable_labels = false;
             for (name, size) in [
                 (TextStyle::Body, 13.0),
                 (TextStyle::Button, 13.0),
                 (TextStyle::Small, 11.5),
-                (TextStyle::Heading, 22.0),
+                (TextStyle::Heading, 20.0),
             ] {
                 style.text_styles.insert(name, FontId::proportional(size));
             }
@@ -206,13 +223,18 @@ impl Theme {
     }
 }
 
+/// Part of Raiju, so that code looks the same on every computer. This version never joins
+/// signs such as -> into one.
+const OWN_FONT: &str = "JetBrainsMonoNL-Regular.ttf";
+static OWN_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/JetBrainsMonoNL-Regular.ttf");
+
 /// Fonts for code that Raiju can use when they are installed, best first. In all of them,
 /// every letter is equally wide.
 const CODE_FONTS: &[(&str, &str)] = &[
+    ("JetBrains Mono", OWN_FONT),
     ("Cascadia Mono", "CascadiaMono.ttf"),
     ("Cascadia Code", "CascadiaCode.ttf"),
     ("Consolas", "consola.ttf"),
-    ("JetBrains Mono", "JetBrainsMono-Regular.ttf"),
     ("Fira Code", "FiraCode-Regular.ttf"),
     ("Fira Mono", "FiraMono-Regular.ttf"),
     ("Source Code Pro", "SourceCodePro-Regular.ttf"),
@@ -237,8 +259,39 @@ fn font_file(name: &str) -> Option<PathBuf> {
     files.into_iter().find(|file| file.is_file())
 }
 
+fn font_data(name: &str) -> Option<FontData> {
+    if name == OWN_FONT {
+        return Some(FontData::from_static(OWN_FONT_DATA));
+    }
+    Some(FontData::from_owned(fs::read(font_file(name)?).ok()?))
+}
+
+/// Colours the title bar like the rest of the window. Windows 10 can't, and leaves it as
+/// it is.
+#[cfg(windows)]
+pub fn color_title_bar(window: isize, theme: &Theme) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
+    };
+    for (what, color) in [
+        (DWMWA_CAPTION_COLOR, theme.panel),
+        (DWMWA_TEXT_COLOR, theme.dim),
+        (DWMWA_BORDER_COLOR, theme.border),
+    ] {
+        let color = u32::from_le_bytes([color.r(), color.g(), color.b(), 0]);
+        // SAFETY: the call only reads the four bytes of the colour. A window that is gone
+        // gives an error, which doesn't matter.
+        unsafe {
+            DwmSetWindowAttribute(window as _, what as u32, (&raw const color).cast(), 4);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn color_title_bar(_: isize, _: &Theme) {}
+
 pub fn installed_fonts() -> Vec<&'static str> {
-    let installed = |(_, file): &&(&str, &str)| font_file(file).is_some();
+    let installed = |(_, file): &&(&str, &str)| *file == OWN_FONT || font_file(file).is_some();
     let fonts = CODE_FONTS.iter().filter(installed);
     fonts.map(|(name, _)| *name).collect()
 }
@@ -256,11 +309,9 @@ pub fn load_fonts(ctx: &egui::Context, code: Option<&str>) {
     for (family, names) in wanted {
         let found = names
             .into_iter()
-            .find_map(|name| Some((name, fs::read(font_file(name)?).ok()?)));
+            .find_map(|name| Some((name, font_data(name)?)));
         if let Some((name, data)) = found {
-            fonts
-                .font_data
-                .insert(name.into(), Arc::new(FontData::from_owned(data)));
+            fonts.font_data.insert(name.into(), Arc::new(data));
             fonts
                 .families
                 .entry(family)

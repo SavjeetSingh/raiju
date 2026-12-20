@@ -73,8 +73,21 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Raiju",
         options,
-        Box::new(|creation| Ok(Box::new(App::new(&creation.egui_ctx, session, paths)))),
+        Box::new(|creation| {
+            let mut app = App::new(&creation.egui_ctx, session, paths);
+            app.own_title_bar(title_bar(creation));
+            Ok(Box::new(app))
+        }),
     )
+}
+
+/// The number that Windows knows our window by.
+fn title_bar(creation: &eframe::CreationContext) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match creation.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(window) => Some(window.hwnd.get()),
+        _ => None,
+    }
 }
 
 /// Lets the installer see that Raiju is open, so that it asks to close it first. Windows

@@ -376,7 +376,7 @@ fn tab(
         } else {
             theme.current_line
         };
-        painter.rect_filled(rect, 7.0, fill);
+        painter.rect_filled(rect, 4.0, fill);
     }
 
     let prompt = match (&terminal.ended, active) {
@@ -420,7 +420,7 @@ fn tab(
 fn icon_button(ui: &mut Ui, theme: &Theme, hint: &str, draw: fn(Pos2) -> Vec<[Pos2; 2]>) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
     if response.hovered() {
-        ui.painter().rect_filled(rect, 6.0, theme.raised);
+        ui.painter().rect_filled(rect, 4.0, theme.raised);
     }
     let color = if response.hovered() {
         theme.text

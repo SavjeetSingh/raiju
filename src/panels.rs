@@ -94,18 +94,21 @@ impl App {
                         );
                         let on_cross = response.hover_pos().is_some_and(|p| cross.contains(p));
                         let painter = ui.painter();
+                        if active || Some(index) == other {
+                            // It covers the line below the tabs, and so joins the text.
+                            painter.rect_filled(rect, 0.0, theme.editor);
+                        }
+                        let line = Stroke::new(1.0, theme.border);
+                        painter.vline(rect.right() - 0.5, rect.y_range(), line);
                         if active {
-                            painter.rect_filled(rect, 0.0, theme.editor);
-                            let line = Rect::from_min_size(rect.min, vec2(rect.width(), 2.0));
-                            painter.rect_filled(line, 0.0, theme.accent);
-                        } else if Some(index) == other {
-                            painter.rect_filled(rect, 0.0, theme.editor);
+                            let line = Stroke::new(1.0, theme.accent);
+                            painter.hline(rect.x_range(), rect.top() + 0.5, line);
                         }
                         let at =
                             egui::pos2(rect.left() + 14.0, rect.center().y - title.size().y / 2.0);
                         painter.galley(at, title, color);
                         if tab.document.is_dirty() && !on_cross {
-                            painter.circle_filled(cross.center(), 4.0, theme.accent);
+                            painter.circle_filled(cross.center(), 3.0, theme.dim);
                         } else if response.hovered() || active {
                             draw_cross(ui, cross, theme, on_cross);
                         }
@@ -151,18 +154,19 @@ impl App {
         Panel::right("run_buttons")
             .resizable(false)
             .show_separator_line(false)
-            .exact_size(124.0)
+            .exact_size(112.0)
             .frame(Frame::new().fill(theme.panel))
             .show(ui, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(8.0);
                     for (command, name, action) in buttons {
                         let Some(action) = action else { continue };
-                        let text = RichText::new(name).color(theme.dim);
-                        let button = egui::Button::new(text).fill(theme.raised);
                         let keys = commands::keys_text(commands::entry(command));
                         let hint = format!("{action}   {keys}");
-                        if ui.add(button).on_hover_text(hint).clicked() {
+                        if quiet_button(ui, name, false, theme)
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
                             run = Some(command);
                         }
                     }
@@ -177,6 +181,8 @@ impl App {
     // ---- Sidebar ----
 
     fn sidebar(&mut self, ui: &mut Ui, theme: &Theme) {
+        // Otherwise it would shrink to fit what it shows.
+        ui.set_min_width(ui.available_width());
         ui.add_space(5.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
@@ -189,16 +195,13 @@ impl App {
                 (Sidebar::Problems, "Problems"),
             ] {
                 let chosen = self.sidebar == Some(side);
-                let color = if chosen { theme.text } else { theme.dim };
-                let label = ui.add(
-                    egui::Button::new(RichText::new(name).color(color))
-                        .fill(if chosen {
-                            theme.raised
-                        } else {
-                            Color32::TRANSPARENT
-                        })
-                        .stroke(Stroke::NONE),
-                );
+                let label = quiet_button(ui, name, chosen, theme);
+                if chosen {
+                    let line = label.rect.shrink2(vec2(7.0, 0.0));
+                    let stroke = Stroke::new(1.0, theme.accent);
+                    ui.painter()
+                        .hline(line.x_range(), line.bottom() + 1.5, stroke);
+                }
                 if label.clicked() {
                     self.sidebar = Some(side);
                     self.repository_changed();
@@ -206,7 +209,7 @@ impl App {
                 }
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(7.0);
         match self.sidebar {
             Some(Sidebar::Search) => self.search_panel(ui, theme),
             Some(Sidebar::Git) => self.git_panel(ui, theme),
@@ -260,6 +263,11 @@ impl App {
                         ui.painter().rect_filled(rect, 0.0, fill);
                     }
                     let left = rect.left() + 14.0 + *depth as f32 * 14.0;
+                    for level in 0..*depth {
+                        let x = rect.left() + 17.0 + level as f32 * 14.0;
+                        let line = Stroke::new(1.0, theme.border);
+                        ui.painter().vline(x.round() + 0.5, rect.y_range(), line);
+                    }
                     if *is_folder {
                         let centre = egui::pos2(left + 3.0, rect.center().y);
                         draw_arrow(ui, centre, self.tree.expanded.contains(path), theme.dim);
@@ -433,7 +441,7 @@ impl App {
                             (
                                 name.unwrap_or_default(),
                                 10.0,
-                                theme.accent,
+                                theme.text,
                                 FontId::proportional(12.5),
                             )
                         }
@@ -513,14 +521,14 @@ impl App {
                     match row {
                         Row::File(name) => {
                             let at = left + vec2(10.0, 0.0);
-                            clip.text(at, Align2::LEFT_CENTER, name, font, theme.accent);
+                            clip.text(at, Align2::LEFT_CENTER, name, font, theme.text);
                         }
                         Row::Problem(path, place, error, text) => {
                             if response.hovered() {
                                 clip.rect_filled(rect, 0.0, theme.current_line);
                             }
                             let color = view::problem_color(*error, theme);
-                            clip.circle_filled(left + vec2(16.0, 0.0), 3.0, color);
+                            clip.circle_filled(left + vec2(16.0, 0.0), 2.5, color);
                             let text = format!("{}  {text}", place.line + 1);
                             let at = left + vec2(26.0, 0.0);
                             clip.text(at, Align2::LEFT_CENTER, text, font, theme.dim);
@@ -909,8 +917,7 @@ impl App {
                 ui.label(RichText::new(note).color(color));
                 ui.add_space(8.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let text = RichText::new(button).color(theme.accent);
-                    accept |= ui.button(text).clicked();
+                    accept |= ui.add(main_button(button, theme.accent, theme)).clicked();
                     cancel |= ui.button("Cancel").clicked();
                 });
             });
@@ -1009,7 +1016,7 @@ impl App {
                 ui.add_space(16.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let color = if deleting { theme.error } else { theme.accent };
-                    let save_button = ui.button(RichText::new(save).color(color));
+                    let save_button = ui.add(main_button(save, color, theme));
                     if save_button.clicked() {
                         answer = Some(Answer::Save);
                     }
@@ -1051,7 +1058,7 @@ impl App {
             .show(ui, |ui| {
                 // The right side goes first, and the left side gets the space that remains.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 18.0;
+                    ui.spacing_mut().item_spacing.x = 16.0;
                     if let Some(tab) = self.tab() {
                         place_in_file(ui, tab, theme);
                     }
@@ -1127,12 +1134,12 @@ impl App {
         let mut run = None;
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() / 2.0 - 170.0).max(20.0));
-            let (rect, _) = ui.allocate_exact_size(vec2(56.0, 72.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(26.0, 34.0), Sense::hover());
             draw_bolt(ui, rect, theme.accent);
             ui.add_space(10.0);
             ui.heading("Raiju");
             ui.add_space(18.0);
-            let width = 300.0;
+            let width = 340.0;
             for command in [
                 Command::OpenFolder,
                 Command::OpenFile,
@@ -1146,14 +1153,15 @@ impl App {
                 if response.hovered() {
                     ui.painter().rect_filled(rect, 5.0, theme.raised);
                 }
-                let font = FontId::proportional(13.5);
+                let font = FontId::proportional(13.0);
                 let painter = ui.painter();
+                let color = theme.text;
                 painter.text(
                     rect.left_center() + vec2(12.0, 0.0),
                     Align2::LEFT_CENTER,
                     entry.name,
                     font.clone(),
-                    theme.text,
+                    color,
                 );
                 painter.text(
                     rect.right_center() - vec2(12.0, 0.0),
@@ -1242,14 +1250,46 @@ pub fn popup_frame(theme: &Theme) -> Frame {
     Frame::new()
         .fill(theme.raised)
         .stroke(Stroke::new(1.0, theme.border))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(8)
         .shadow(egui::Shadow {
-            offset: [0, 8],
-            blur: 28,
+            offset: [0, 6],
+            blur: 24,
             spread: 0,
-            color: Color32::from_black_alpha(90),
+            color: Color32::from_black_alpha(if theme.dark { 110 } else { 40 }),
         })
+}
+
+/// Only words, until the pointer is on it.
+pub fn quiet_button(ui: &mut Ui, name: &str, chosen: bool, theme: &Theme) -> egui::Response {
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        for style in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            style.bg_stroke = Stroke::NONE;
+            style.weak_bg_fill = Color32::TRANSPARENT;
+        }
+        widgets.hovered.weak_bg_fill = theme.raised;
+        widgets.active.weak_bg_fill = theme.border;
+        let color = if chosen { theme.text } else { theme.dim };
+        ui.add(egui::Button::new(RichText::new(name).color(color)))
+    })
+    .inner
+}
+
+/// The one button in a dialog that does what the dialog is about.
+pub fn main_button<'a>(name: &str, color: Color32, theme: &Theme) -> egui::Button<'a> {
+    let text = if theme.dark {
+        theme.panel
+    } else {
+        theme.editor
+    };
+    egui::Button::new(RichText::new(name).color(text))
+        .fill(color)
+        .stroke(Stroke::NONE)
 }
 
 fn place_text_cursor(ui: &Ui, id: Id, at: usize) {
@@ -1385,7 +1425,7 @@ fn help_status(ui: &mut Ui, status: Status, theme: &Theme) -> Option<HelpClick> 
     let (text, color, hint, click) = match status {
         Status::Off => (
             "Turn on code help".to_string(),
-            theme.accent,
+            theme.dim,
             "Finds mistakes, suggests names and explains them. This can run code from the \
              project, such as build scripts, so only turn it on for code you trust."
                 .to_string(),
