@@ -2361,6 +2361,7 @@ dependencies = [
  "crossterm",
  "eframe",
  "ignore",
+ "raw-window-handle",
  "regex",
  "rfd",
  "ropey",

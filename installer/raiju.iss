@@ -45,6 +45,8 @@ Name: desktop; Description: "Put an icon on the desktop"; Flags: unchecked
 
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
+; The font for code is inside raiju.exe, and its licence has to come along.
+Source: "..\assets\fonts\OFL.txt"; DestDir: "{app}"; DestName: "JetBrains Mono licence.txt"; Flags: ignoreversion
 
 [InstallDelete]
 ; From before there was a setup file. The icon is inside raiju.exe now.

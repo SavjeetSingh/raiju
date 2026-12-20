@@ -294,8 +294,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, look: &Look) -> Response {
     let area = ui.available_rect_before_wrap();
     let response = ui.interact(area, look.id, Sense::click_and_drag());
     let font = FontId::monospace(look.size);
-    let (letter, natural_row) =
-        ui.fonts_mut(|fonts| (fonts.glyph_width(&font, '0'), fonts.row_height(&font)));
+    let letter = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
     let digits = tab.document.line_count().ilog10().max(2) as f32 + 1.0;
     let gutter = (digits + 3.0) * letter;
     let text = Rect::from_min_max(
@@ -307,7 +306,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, look: &Look) -> Response {
     let metrics = Metrics {
         area,
         text,
-        row: (natural_row * 1.3).round(),
+        row: row_height(look.size),
         letter,
         font,
         wrap: look.wrap.then_some(fits),
@@ -399,6 +398,11 @@ fn keyboard(ui: &mut Ui, tab: &mut Tab, metrics: &Metrics) {
             tab.reveal = Some(Reveal::Nearest);
         }
     }
+}
+
+/// How far apart rows are, for text of this size. The same for every font.
+pub fn row_height(size: f32) -> f32 {
+    (size * 1.55).round()
 }
 
 /// Keys for moving and deleting. Everything else is a command, listed in `commands.rs`.
@@ -1202,7 +1206,7 @@ fn change_marks(
             };
             // A small arrow pointing at the gap.
             let y = gap.max(metrics.area.top() + 1.0);
-            let points = [(0.0, -4.5), (6.0, 0.0), (0.0, 4.5)]
+            let points = [(0.0, -3.5), (4.5, 0.0), (0.0, 3.5)]
                 .map(|(x, down)| egui::pos2(left + x, y + down));
             let arrow = egui::Shape::convex_polygon(points.into(), theme.error, Stroke::NONE);
             painter.add(arrow);
@@ -1210,7 +1214,7 @@ fn change_marks(
         } else if from < to {
             let bar = Rect::from_min_max(
                 egui::pos2(left, placed[from].top),
-                egui::pos2(left + 3.0, placed[to - 1].bottom(metrics)),
+                egui::pos2(left + 2.0, placed[to - 1].bottom(metrics)),
             );
             let color = if hunk.change == Change::Added {
                 theme.added
@@ -1260,7 +1264,7 @@ fn scrollbar(
             vec2(SCROLLBAR - 6.0, length),
         );
         let active = tab.dragging_bar || response.hover_pos().is_some_and(|p| p.x >= left);
-        painter.rect_filled(thumb, 3.0, if active { theme.faint } else { theme.border });
+        painter.rect_filled(thumb, 2.0, if active { theme.faint } else { theme.border });
     }
     for error in [false, true] {
         let all = document.problems.iter().filter(|p| p.error == error);

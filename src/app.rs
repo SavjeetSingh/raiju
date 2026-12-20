@@ -266,6 +266,8 @@ pub struct App {
     definition: Option<(String, Search)>,
     last_find: String,
     quitting: bool,
+    /// The window whose title bar gets the colours of the theme.
+    title_bar: Option<isize>,
     /// Only opened to look at a file, so the project from last time is still the one to
     /// come back to.
     visiting: bool,
@@ -313,6 +315,7 @@ impl App {
             definition: None,
             last_find: String::new(),
             quitting: false,
+            title_bar: None,
             visiting: false,
             focus_editor: true,
             had_focus: true,
@@ -461,6 +464,17 @@ impl App {
             active: last.active,
             beside: last.beside,
             ..now
+        }
+    }
+
+    pub fn own_title_bar(&mut self, window: Option<isize>) {
+        self.title_bar = window;
+        self.color_title_bar();
+    }
+
+    fn color_title_bar(&self) {
+        if let Some(window) = self.title_bar {
+            crate::theme::color_title_bar(window, self.theme());
         }
     }
 
@@ -871,6 +885,7 @@ impl App {
             Command::ToggleTheme => {
                 self.light = !self.light;
                 self.theme().apply(ctx);
+                self.color_title_bar();
             }
             Command::ZoomIn => self.size = (self.size + 1.0).min(40.0),
             Command::ZoomOut => self.size = (self.size - 1.0).max(8.0),

@@ -111,7 +111,7 @@ impl App {
             .frame(popup_frame(theme).inner_margin(18))
             .show(&ctx, |ui| {
                 ui.set_width(560.0f32.min(room.width() - 60.0));
-                ui.label(RichText::new("Settings").size(18.0).strong());
+                ui.label(RichText::new("Settings").size(16.0).strong());
                 ui.add_space(10.0);
                 let heading = |ui: &mut Ui, text: &str| {
                     ui.label(RichText::new(text).color(theme.dim));

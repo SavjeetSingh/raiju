@@ -4,15 +4,14 @@
 use std::sync::mpsc::Receiver;
 
 use eframe::egui::{
-    Align2, Area, Color32, FontId, Frame, Id, Margin, Order, RichText, ScrollArea, Sense, TextEdit,
-    vec2,
+    Align2, Area, FontId, Frame, Id, Margin, Order, RichText, ScrollArea, Sense, TextEdit, vec2,
 };
 
 use super::*;
 use crate::{
     branches,
     git::{self, Change, Kind, Status as Repository},
-    panels::{ROW, beside, popup_frame},
+    panels::{ROW, beside, main_button, popup_frame},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -369,7 +368,11 @@ impl App {
                     (_, 0) => "Commit".into(),
                     _ => format!("Commit {}", count_of(wanted, kind)),
                 };
-                commit = ui.add_enabled(ready, egui::Button::new(text)).clicked();
+                let button = match ready {
+                    true => main_button(&text, theme.accent, theme),
+                    false => egui::Button::new(text),
+                };
+                commit = ui.add_enabled(ready, button).clicked();
                 if let Some(error) = &self.commits.error {
                     ui.label(RichText::new(error).color(theme.error));
                 }
@@ -600,18 +603,13 @@ fn what<'a>(mut files: impl Iterator<Item = &'a git::ChangedFile>) -> &'static s
 
 fn tick_box(ui: &Ui, square: egui::Rect, ticked: bool, theme: &Theme) {
     let painter = ui.painter();
-    let fill = if ticked {
-        theme.accent
-    } else {
-        Color32::TRANSPARENT
-    };
-    painter.rect_filled(square, 3.0, fill);
-    let border = egui::Stroke::new(1.0, if ticked { theme.accent } else { theme.faint });
-    painter.rect_stroke(square, 3.0, border, egui::StrokeKind::Inside);
+    painter.rect_filled(square, 2.0, theme.editor);
+    let border = egui::Stroke::new(1.0, theme.faint);
+    painter.rect_stroke(square, 2.0, border, egui::StrokeKind::Inside);
     if ticked {
         let points = [(-3.0, 0.0), (-1.0, 2.5), (3.5, -2.5)];
         let points = points.map(|(x, y)| square.center() + vec2(x, y));
-        painter.line(points.to_vec(), egui::Stroke::new(1.6, theme.panel));
+        painter.line(points.to_vec(), egui::Stroke::new(1.3, theme.text));
     }
 }
 
