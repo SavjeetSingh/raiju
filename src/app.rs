@@ -266,6 +266,9 @@ pub struct App {
     definition: Option<(String, Search)>,
     last_find: String,
     quitting: bool,
+    /// Only opened to look at a file, so the project from last time is still the one to
+    /// come back to.
+    visiting: bool,
     focus_editor: bool,
     had_focus: bool,
     title: String,
@@ -310,6 +313,7 @@ impl App {
             definition: None,
             last_find: String::new(),
             quitting: false,
+            visiting: false,
             focus_editor: true,
             had_focus: true,
             title: String::new(),
@@ -332,9 +336,11 @@ impl App {
         if paths.is_empty() {
             app.restore(session);
         } else {
+            let visiting = !paths.iter().any(|path| path.is_dir());
             for path in paths {
                 app.open_argument(&path);
             }
+            app.visiting = visiting;
         }
         app.look_for_leftovers();
         if let Some(broken) = broken {
@@ -421,7 +427,11 @@ impl App {
     }
 
     fn save_session(&self) {
-        Session {
+        self.session_to_save(Session::load()).save();
+    }
+
+    fn session_to_save(&self, last: Session) -> Session {
+        let now = Session {
             folder: self.workspace.as_ref().map(|space| space.root.clone()),
             files: self
                 .tabs
@@ -441,8 +451,17 @@ impl App {
             format_on_save: self.format_on_save,
             window: self.window,
             maximized: self.maximized,
+        };
+        if !self.visiting {
+            return now;
         }
-        .save();
+        Session {
+            folder: last.folder,
+            files: last.files,
+            active: last.active,
+            beside: last.beside,
+            ..now
+        }
     }
 
     pub fn theme(&self) -> &'static Theme {
@@ -464,6 +483,7 @@ impl App {
     // ---- Files and tabs ----
 
     fn open_folder(&mut self, folder: PathBuf) {
+        self.visiting = false;
         self.tree = Tree::default();
         self.search.search = None;
         self.commits = Commits::default();

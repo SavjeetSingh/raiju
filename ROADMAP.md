@@ -37,12 +37,14 @@
 Code help has been tried with the real servers for Rust, TypeScript and Python.
 Go and C/C++ haven't been tried yet.
 
+- **An installer** for Windows, with "Open with Raiju" for files and folders. Run
+  `installer\build.ps1` to make the setup file. It needs Inno Setup 6.
+
 ## Next, most useful first
 
 1. **Chinese, Japanese and Korean**: a font for them, and showing text while it is
    composed.
-2. **An installer**, with a Start menu entry and "Open with Raiju" for files.
-3. **Choosing between two versions** in Raiju, when a pull finds the same lines changed.
+2. **Choosing between two versions** in Raiju, when a pull finds the same lines changed.
 
 ## How the code is organised
 
@@ -82,6 +84,8 @@ Go and C/C++ haven't been tried yet.
 | `src/syntax.rs` | Syntax colours |
 | `src/workspace.rs` | Listing and searching a folder |
 | `src/theme.rs` | Colours and fonts |
+| `installer/` | Makes the setup file for Windows |
+| `build.rs` | Puts the icon in `raiju.exe` |
 | `examples/terminal/` | The terminal editor from the lessons |
 
 ## Lessons (paused)

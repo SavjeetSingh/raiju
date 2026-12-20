@@ -1,0 +1,3 @@
+# Puts Microsoft's C runtime inside raiju.exe, because not every computer has it.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
