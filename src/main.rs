@@ -56,6 +56,7 @@ use eframe::egui::{IconData, ViewportBuilder};
 use app::{App, Session};
 
 fn main() -> eframe::Result {
+    say_it_is_open();
     let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let session = Session::load();
     let (width, height) = session.window.unwrap_or((1200.0, 780.0));
@@ -74,6 +75,18 @@ fn main() -> eframe::Result {
         options,
         Box::new(|creation| Ok(Box::new(App::new(&creation.egui_ctx, session, paths)))),
     )
+}
+
+/// Lets the installer see that Raiju is open, so that it asks to close it first. Windows
+/// takes this back when Raiju ends.
+fn say_it_is_open() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let name: Vec<u16> = "RaijuIsOpen\0".encode_utf16().collect();
+        // SAFETY: the name ends with a zero, and lives longer than the call.
+        unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    }
 }
 
 /// Draws the lightning bolt on a dark tile, smoothed by sampling each pixel 16 times.

@@ -2826,3 +2826,35 @@ fn claude_code_opens_in_the_terminal() {
     assert!(d.app.terminals.open && d.app.terminals.list.len() == 2);
     assert!(d.said().contains("only sees saved files"), "{}", d.said());
 }
+
+#[test]
+fn looking_at_one_file_keeps_the_last_project() {
+    let mut d = Driver::new("visit", &[("a.txt", "a"), ("b.txt", "b")]);
+    d.open("a.txt");
+    let last = || {
+        let files = vec![(PathBuf::from("mine.rs"), 3)];
+        Session {
+            folder: Some("mine".into()),
+            files,
+            ..Session::default()
+        }
+    };
+    let saved = d.app.session_to_save(last());
+    assert_eq!(saved.folder, Some(d.folder.clone()));
+
+    // As when a file is opened with Raiju from somewhere else.
+    let file = d.folder.join("b.txt");
+    d.app = App::new(&d.ctx, Session::default(), vec![file]);
+    d.step(vec![]);
+    assert_eq!(d.text(), "b");
+    d.app.size = 20.0;
+    let saved = d.app.session_to_save(last());
+    assert_eq!(saved.folder, Some("mine".into()));
+    assert_eq!(saved.files, [("mine.rs".into(), 3)]);
+    assert_eq!(saved.size, 20.0, "other choices are kept");
+
+    // Choosing a folder there makes it the project.
+    d.app.open_folder(d.folder.clone());
+    let saved = d.app.session_to_save(last());
+    assert_eq!(saved.folder, Some(d.folder.clone()));
+}
