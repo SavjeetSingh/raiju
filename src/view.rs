@@ -926,7 +926,7 @@ fn paint(
     let (theme, matches) = (look.theme, look.matches);
     let document = &tab.document;
     let painter = ui.painter_at(metrics.area);
-    painter.rect_filled(metrics.area, 0.0, theme.editor);
+    painter.rect_filled(metrics.area, crate::panels::PAGE_CORNER, theme.page);
     let text_clip = Rect::from_min_max(metrics.text.min - vec2(2.0, 0.0), metrics.text.max);
     let inside = painter.with_clip_rect(text_clip.intersect(painter.clip_rect()));
     let origin = metrics.text.left() - tab.scroll_x;
@@ -999,7 +999,7 @@ fn paint(
                 egui::pos2(metrics.area.left(), one.top),
                 egui::pos2(metrics.area.right(), one.bottom(metrics)),
             );
-            painter.rect_filled(whole, 0.0, theme.current_line);
+            painter.rect_filled(whole.shrink2(vec2(5.0, 0.0)), 6.0, theme.current_line);
         }
 
         let indent = document.leading_space(line).min(LONG_LINE);

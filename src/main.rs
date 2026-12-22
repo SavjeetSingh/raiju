@@ -21,6 +21,7 @@
 //! - `view.rs`      draws the text and handles typing
 //! - `wrap.rs`      splits long lines into rows
 //! - `panels.rs`    draws everything around the text
+//! - `glass.rs`     draws the glass that panels and pop-ups are made of
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -33,6 +34,7 @@ mod complete;
 mod document;
 mod edits;
 mod git;
+mod glass;
 mod hover;
 mod keys;
 mod panels;
@@ -67,6 +69,8 @@ fn main() -> eframe::Result {
             .with_inner_size([width.max(500.0), height.max(350.0)])
             .with_min_inner_size([500.0, 350.0])
             .with_maximized(session.maximized)
+            // Lets the blurred desktop show through, where Windows can do that.
+            .with_transparent(true)
             .with_icon(icon()),
         ..Default::default()
     };

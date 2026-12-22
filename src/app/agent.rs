@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use super::*;
 use crate::{
     agent::{Call, Chat, Event as News, Kind, Outcome},
-    commands, keys,
+    commands, glass, keys,
     panels::main_button,
     shell::{Finished, Shell},
     workspace::{Workspace, path_key},
@@ -726,19 +726,28 @@ impl App {
         Panel::right("agent")
             .default_size(360.0)
             .size_range(260.0..=800.0)
-            .frame(Frame::new().fill(theme.panel))
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(Margin {
+                left: 6,
+                right: 8,
+                top: 2,
+                bottom: 2,
+            }))
             .show(ui, |ui| {
-                self.agent_header(ui, theme);
-                if self.workspace.is_none() {
-                    note(ui, "Open a folder, and the agent can work in it.", theme);
-                } else if !self.agent_is_allowed() {
-                    self.agent_welcome(ui, theme);
-                } else {
-                    self.agent_input(ui, theme);
-                    CentralPanel::default()
-                        .frame(Frame::new())
-                        .show(ui, |ui| self.agent_chat(ui, theme));
-                }
+                glass::panel(theme).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    self.agent_header(ui, theme);
+                    if self.workspace.is_none() {
+                        note(ui, "Open a folder, and the agent can work in it.", theme);
+                    } else if !self.agent_is_allowed() {
+                        self.agent_welcome(ui, theme);
+                    } else {
+                        self.agent_input(ui, theme);
+                        CentralPanel::default()
+                            .frame(Frame::new())
+                            .show(ui, |ui| self.agent_chat(ui, theme));
+                    }
+                })
             });
     }
 
@@ -810,11 +819,7 @@ impl App {
         let mut answer = None;
         Panel::bottom("agent_input")
             .resizable(false)
-            .frame(
-                Frame::new()
-                    .fill(theme.panel)
-                    .inner_margin(Margin::symmetric(10, 8)),
-            )
+            .frame(Frame::new().inner_margin(Margin::symmetric(10, 8)))
             .show(ui, |ui| {
                 if self.agent.needs_key.is_some() {
                     return self.key_box(ui, theme);
@@ -997,7 +1002,7 @@ fn show_said(ui: &mut Ui, index: usize, said: &Said, theme: &Theme) -> Option<Pa
         Said::User(text) => {
             Frame::new()
                 .fill(theme.raised)
-                .corner_radius(CornerRadius::same(4))
+                .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -1062,8 +1067,8 @@ fn note(ui: &mut Ui, text: &str, theme: &Theme) {
 
 fn code(ui: &mut Ui, text: &str, theme: &Theme) {
     Frame::new()
-        .fill(theme.editor)
-        .corner_radius(CornerRadius::same(4))
+        .fill(theme.well)
+        .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(8, 5))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

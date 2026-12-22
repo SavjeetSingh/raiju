@@ -11,7 +11,8 @@ use super::*;
 use crate::{
     branches,
     git::{self, Change, Kind, Status as Repository},
-    panels::{ROW, beside, main_button, popup_frame},
+    glass,
+    panels::{ROW, beside, main_button, row_pill},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -393,7 +394,8 @@ impl App {
                     let size = vec2(ui.available_width(), ROW);
                     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                     if response.hovered() {
-                        ui.painter().rect_filled(rect, 0.0, theme.current_line);
+                        ui.painter()
+                            .rect_filled(row_pill(rect), 7.0, theme.current_line);
                     }
                     let ticked = !self.commits.left_out.contains(&file.name);
                     let centre = rect.left_center() + vec2(18.0, 0.0);
@@ -540,7 +542,7 @@ impl App {
             .fixed_pos(beside(spot, vec2(width, text_height + 70.0), screen))
             .constrain(false)
             .show(&ctx, |ui| {
-                popup_frame(theme).show(ui, |ui| {
+                glass::popup(theme).show(ui, |ui| {
                     ui.set_width(width);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(title).color(theme.dim));
@@ -551,7 +553,8 @@ impl App {
                         return;
                     }
                     Frame::new()
-                        .fill(theme.editor)
+                        .fill(theme.well)
+                        .corner_radius(8)
                         .inner_margin(Margin::symmetric(8, 4))
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
@@ -603,9 +606,9 @@ fn what<'a>(mut files: impl Iterator<Item = &'a git::ChangedFile>) -> &'static s
 
 fn tick_box(ui: &Ui, square: egui::Rect, ticked: bool, theme: &Theme) {
     let painter = ui.painter();
-    painter.rect_filled(square, 2.0, theme.editor);
+    painter.rect_filled(square, 4.0, theme.well);
     let border = egui::Stroke::new(1.0, theme.faint);
-    painter.rect_stroke(square, 2.0, border, egui::StrokeKind::Inside);
+    painter.rect_stroke(square, 4.0, border, egui::StrokeKind::Inside);
     if ticked {
         let points = [(-3.0, 0.0), (-1.0, 2.5), (3.5, -2.5)];
         let points = points.map(|(x, y)| square.center() + vec2(x, y));

@@ -3,6 +3,7 @@
 use eframe::egui::{Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 
 use super::*;
+use crate::panels::GAP;
 
 struct Driver {
     ctx: Context,
@@ -92,7 +93,7 @@ impl Driver {
             let row = crate::view::row_height(font.size);
             (f.glyph_width(&font, '0'), row)
         });
-        let x = (6.0 + column as f32 + 0.5) * letter;
+        let x = GAP + (6.0 + column as f32 + 0.5) * letter;
         self.step(vec![Event::PointerMoved(pos2(
             x,
             34.0 + (line as f32 + 0.5) * row,
@@ -388,7 +389,7 @@ fn tapping_the_cross_closes_a_tab_though_the_finger_is_gone() {
     let width = d
         .ctx
         .fonts_mut(|f| f.layout_no_wrap(title, font, egui::Color32::WHITE).size().x);
-    let at = pos2(width + 48.0 - 17.0, 17.0);
+    let at = pos2(GAP + width + 48.0 - 17.0, 17.0);
     let button = |pressed| Event::PointerButton {
         pos: at,
         button: PointerButton::Primary,
@@ -447,7 +448,12 @@ fn clicking_places_cursors_even_after_tabs() {
         )
     });
     // The line numbers take 6 letters and a tab takes 4, so this is just after "a".
-    let at = |line: f32| pos2((6.0 + 4.0 + 1.0) * letter + 1.0, 34.0 + (line + 0.5) * row);
+    let at = |line: f32| {
+        pos2(
+            GAP + (6.0 + 4.0 + 1.0) * letter + 1.0,
+            34.0 + (line + 0.5) * row,
+        )
+    };
     d.click(at(0.0), Modifiers::NONE);
     assert_eq!(d.cursor(), (0, 2));
     d.click(at(1.0), Modifiers::ALT);
@@ -537,7 +543,10 @@ fn problems_are_drawn_and_explained() {
         (f.glyph_width(&font, '0'), row)
     });
     let mut point = |line: f32, column: f32| {
-        let at = pos2((6.0 + column + 0.5) * letter, 34.0 + (line + 0.5) * row);
+        let at = pos2(
+            GAP + (6.0 + column + 0.5) * letter,
+            34.0 + (line + 0.5) * row,
+        );
         show(&mut d, vec![Event::PointerMoved(at)]);
         // The pointer has to rest for a moment first.
         (0..90).for_each(|_| drop(show(&mut d, vec![])));
@@ -753,7 +762,7 @@ fn real_rust_analyzer_answers_questions() {
         (f.glyph_width(&font, '0'), row)
     });
     let place = pos2(
-        (6.0 + column as f32 + 0.5) * letter,
+        GAP + (6.0 + column as f32 + 0.5) * letter,
         34.0 + (line as f32 + 0.5) * row,
     );
     d.step(vec![Event::PointerMoved(place)]);
@@ -1675,7 +1684,10 @@ impl Driver {
 
     fn at(&mut self, row: f32, column: f32) -> Pos2 {
         let (letter, height) = self.cell();
-        pos2((6.0 + column) * letter + 1.0, 34.0 + (row + 0.5) * height)
+        pos2(
+            GAP + (6.0 + column) * letter + 1.0,
+            34.0 + (row + 0.5) * height,
+        )
     }
 
     fn git(&self, arguments: &[&str]) {

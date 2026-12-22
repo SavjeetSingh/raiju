@@ -268,6 +268,8 @@ pub struct App {
     quitting: bool,
     /// The window whose title bar gets the colours of the theme.
     title_bar: Option<isize>,
+    /// Whether Windows shows the blurred desktop behind the window right now.
+    pub see_through: bool,
     /// Only opened to look at a file, so the project from last time is still the one to
     /// come back to.
     visiting: bool,
@@ -316,6 +318,7 @@ impl App {
             last_find: String::new(),
             quitting: false,
             title_bar: None,
+            see_through: false,
             visiting: false,
             focus_editor: true,
             had_focus: true,
@@ -469,12 +472,12 @@ impl App {
 
     pub fn own_title_bar(&mut self, window: Option<isize>) {
         self.title_bar = window;
-        self.color_title_bar();
+        self.dress_window();
     }
 
-    fn color_title_bar(&self) {
+    fn dress_window(&mut self) {
         if let Some(window) = self.title_bar {
-            crate::theme::color_title_bar(window, self.theme());
+            self.see_through = theme::dress_window(window, self.theme(), self.settings.see_through);
         }
     }
 
@@ -885,7 +888,7 @@ impl App {
             Command::ToggleTheme => {
                 self.light = !self.light;
                 self.theme().apply(ctx);
-                self.color_title_bar();
+                self.dress_window();
             }
             Command::ZoomIn => self.size = (self.size + 1.0).min(40.0),
             Command::ZoomOut => self.size = (self.size - 1.0).max(8.0),
@@ -1540,7 +1543,10 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        self.theme().editor.to_normalized_gamma_f32()
+        if self.see_through {
+            return [0.0; 4];
+        }
+        self.theme().panel.to_normalized_gamma_f32()
     }
 }
 
