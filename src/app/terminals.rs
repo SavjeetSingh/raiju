@@ -8,6 +8,7 @@ use eframe::egui::{
 use super::*;
 use crate::{
     document::Selection,
+    glass,
     screen::{self, Wanted, terminal_id},
     terminal::{Program, Size, Terminal},
 };
@@ -257,33 +258,47 @@ impl App {
             .resizable(true)
             .default_size(280.0f32.min(tallest))
             .size_range(110.0..=tallest)
-            .frame(Frame::new().fill(theme.panel))
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(Margin {
+                left: 0,
+                right: 0,
+                top: 6,
+                bottom: 2,
+            }))
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::ZERO;
-                // Without this, the panel would shrink to fit its header.
-                ui.set_min_height(ui.available_height());
-                let font = (self.size * 0.93).round();
-                let mut area = ui.available_rect_before_wrap();
-                area.min.y += HEADER;
-                let size = screen::size_in(ui, area, font);
-                self.start_wanted(size);
-                self.terminal_header(ui, theme);
-                let folder = self.workspace.as_ref().map(|space| space.root.clone());
-                let Some(terminal) = self.terminals.list.get_mut(self.terminals.active) else {
-                    return;
-                };
-                if let Some(reason) = &terminal.ended {
-                    ended(ui, reason, theme);
-                }
-                let mut folders = vec![terminal.folder.clone()];
-                folders.extend(folder);
-                match screen::show(ui, terminal, theme, font, &folders) {
-                    Some(Wanted::Open { path, line, column }) => {
-                        self.open_at(&path, line, column, 0);
+                let glass = glass::panel(theme).inner_margin(Margin {
+                    left: 0,
+                    right: 2,
+                    top: 0,
+                    bottom: 8,
+                });
+                glass.show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    // Without this, the panel would shrink to fit its header.
+                    ui.set_min_height(ui.available_height());
+                    let font = (self.size * 0.93).round();
+                    let mut area = ui.available_rect_before_wrap();
+                    area.min.y += HEADER;
+                    let size = screen::size_in(ui, area, font);
+                    self.start_wanted(size);
+                    self.terminal_header(ui, theme);
+                    let folder = self.workspace.as_ref().map(|space| space.root.clone());
+                    let Some(terminal) = self.terminals.list.get_mut(self.terminals.active) else {
+                        return;
+                    };
+                    if let Some(reason) = &terminal.ended {
+                        ended(ui, reason, theme);
                     }
-                    Some(Wanted::Restart) => self.restart_terminal(size),
-                    None => {}
-                }
+                    let mut folders = vec![terminal.folder.clone()];
+                    folders.extend(folder);
+                    match screen::show(ui, terminal, theme, font, &folders) {
+                        Some(Wanted::Open { path, line, column }) => {
+                            self.open_at(&path, line, column, 0);
+                        }
+                        Some(Wanted::Restart) => self.restart_terminal(size),
+                        None => {}
+                    }
+                })
             });
     }
 
@@ -376,7 +391,7 @@ fn tab(
         } else {
             theme.current_line
         };
-        painter.rect_filled(rect, 4.0, fill);
+        painter.rect_filled(rect, 9.0, fill);
     }
 
     let prompt = match (&terminal.ended, active) {
@@ -420,7 +435,7 @@ fn tab(
 fn icon_button(ui: &mut Ui, theme: &Theme, hint: &str, draw: fn(Pos2) -> Vec<[Pos2; 2]>) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
     if response.hovered() {
-        ui.painter().rect_filled(rect, 4.0, theme.raised);
+        ui.painter().rect_filled(rect, 9.0, theme.raised);
     }
     let color = if response.hovered() {
         theme.text

@@ -18,6 +18,8 @@ pub struct Settings {
     pub font: Option<String>,
     pub tab_width: usize,
     pub wrap: bool,
+    /// Lets the blurred desktop show through the window.
+    pub see_through: bool,
     /// Commands whose keys were changed. An empty list means none at all.
     pub keys: BTreeMap<String, Vec<String>>,
 }
@@ -28,6 +30,7 @@ impl Default for Settings {
             font: None,
             tab_width: 4,
             wrap: false,
+            see_through: true,
             keys: BTreeMap::new(),
         }
     }

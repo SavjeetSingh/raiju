@@ -11,16 +11,28 @@ use crate::syntax::Token;
 
 pub struct Theme {
     pub dark: bool,
-    pub editor: Color32,
+    /// The solid colour behind everything, for when the window isn't see-through.
     pub panel: Color32,
+    /// Over the desktop, so that words stay readable.
+    pub calm: Color32,
+    /// Below the text of a file. The window shows through it a little.
+    pub page: Color32,
+    /// Where something is typed, or code is shown.
+    pub well: Color32,
+    /// Menus and hints.
+    pub menu: Color32,
+    /// What `glass.rs` is coloured with: red, green, blue and how solid it is.
+    pub pane_glass: [f32; 4],
+    pub popup_glass: [f32; 4],
+    /// These three lie on glass, so they only make it lighter or darker.
     pub raised: Color32,
     pub border: Color32,
+    pub current_line: Color32,
     pub text: Color32,
     pub dim: Color32,
     pub faint: Color32,
     pub accent: Color32,
     pub selection: Color32,
-    pub current_line: Color32,
     pub found: Color32,
     pub found_current: Color32,
     pub error: Color32,
@@ -44,19 +56,43 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-/// Quiet graphite. Amber is only for the cursor and for what matters most.
+/// White that lets most of what is below it through.
+const fn light(part: u8) -> Color32 {
+    Color32::from_rgba_premultiplied(part, part, part, part)
+}
+
+/// Black that lets most of what is below it through.
+const fn shade(part: u8) -> Color32 {
+    Color32::from_rgba_premultiplied(0, 0, 0, part)
+}
+
+/// A colour that lets some of what is below it through.
+const fn sheer(hex: u32, part: u8) -> Color32 {
+    let [_, r, g, b] = hex.to_be_bytes();
+    const fn less(color: u8, part: u8) -> u8 {
+        (color as u16 * part as u16 / 255) as u8
+    }
+    Color32::from_rgba_premultiplied(less(r, part), less(g, part), less(b, part), part)
+}
+
+/// Smoked glass. Amber is only for the cursor and for what matters most.
 pub static STORM: Theme = Theme {
     dark: true,
-    editor: rgb(0x17181b),
-    panel: rgb(0x121316),
-    raised: rgb(0x1f2125),
-    border: rgb(0x292b30),
-    text: rgb(0xd0d3d8),
-    dim: rgb(0x8d929b),
-    faint: rgb(0x5a5f68),
-    accent: rgb(0xdcae5a),
-    selection: rgb(0x2c3a50),
-    current_line: rgb(0x1c1e22),
+    panel: rgb(0x17181c),
+    calm: sheer(0x0c0d12, 0x58),
+    page: sheer(0x0e0f13, 0x94),
+    well: shade(0x48),
+    menu: sheer(0x2a2b31, 0xf6),
+    pane_glass: [0.55, 0.58, 0.68, 0.09],
+    popup_glass: [0.13, 0.135, 0.16, 0.44],
+    raised: light(0x1c),
+    border: light(0x20),
+    current_line: light(0x0d),
+    text: rgb(0xe6e8ec),
+    dim: rgb(0xa3a8b1),
+    faint: rgb(0x70757f),
+    accent: rgb(0xf0bd62),
+    selection: rgb(0x2b4a78),
     found: rgb(0x3d3726),
     found_current: rgb(0x6a5626),
     error: rgb(0xd9737a),
@@ -81,7 +117,7 @@ pub static STORM: Theme = Theme {
         rgb(0x9ecaca),
         rgb(0xeef0f2),
     ],
-    comment: rgb(0x747983),
+    comment: rgb(0x868b96),
     string: rgb(0x9db08a),
     number: rgb(0xcfa27c),
     keyword: rgb(0x8fa9d6),
@@ -94,16 +130,21 @@ pub static STORM: Theme = Theme {
 /// The same restraint on white paper.
 pub static DAYLIGHT: Theme = Theme {
     dark: false,
-    editor: rgb(0xffffff),
-    panel: rgb(0xf5f5f6),
-    raised: rgb(0xffffff),
-    border: rgb(0xdfe0e3),
+    panel: rgb(0xf0f1f4),
+    calm: sheer(0xffffff, 0x50),
+    page: sheer(0xffffff, 0xcc),
+    well: sheer(0xffffff, 0xa0),
+    menu: sheer(0xfbfbfd, 0xf8),
+    pane_glass: [1.0, 1.0, 1.0, 0.42],
+    popup_glass: [0.98, 0.98, 1.0, 0.54],
+    raised: shade(0x14),
+    border: shade(0x1c),
+    current_line: shade(0x0a),
     text: rgb(0x24262b),
     dim: rgb(0x63676f),
     faint: rgb(0xa8abb2),
     accent: rgb(0x8f6212),
     selection: rgb(0xcfdef2),
-    current_line: rgb(0xf6f6f8),
     found: rgb(0xf6ebc8),
     found_current: rgb(0xecd07c),
     error: rgb(0xb3363f),
@@ -161,9 +202,17 @@ impl Theme {
             Visuals::light()
         };
         visuals.panel_fill = self.panel;
-        visuals.window_fill = self.raised;
+        visuals.window_fill = self.menu;
         visuals.window_stroke = Stroke::new(1.0, self.border);
-        visuals.extreme_bg_color = self.editor;
+        visuals.extreme_bg_color = self.well;
+        visuals.window_corner_radius = CornerRadius::same(12);
+        visuals.popup_shadow = egui::Shadow {
+            offset: [0, 6],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(if self.dark { 100 } else { 36 }),
+        };
+        visuals.menu_corner_radius = CornerRadius::same(12);
         visuals.override_text_color = Some(self.text);
         visuals.hyperlink_color = self.accent;
         visuals.selection.bg_fill = self.selection;
@@ -174,7 +223,7 @@ impl Theme {
         } else {
             egui::epaint::FontColorTransferFunction::Gamma(0.75)
         };
-        let radius = CornerRadius::same(4);
+        let radius = CornerRadius::same(8);
         let widgets = &mut visuals.widgets;
         for (style, fill, border) in [
             (&mut widgets.noninteractive, self.panel, self.border),
@@ -190,10 +239,8 @@ impl Theme {
             style.corner_radius = radius;
             style.expansion = 0.0;
         }
-        // Tick boxes look sunken, and the edge of a button shows on every background.
-        widgets.inactive.bg_fill = self.editor;
-        let edge = if self.dark { 0.6 } else { 0.8 };
-        widgets.inactive.bg_stroke.color = self.faint.gamma_multiply(edge);
+        // Tick boxes look sunken.
+        widgets.inactive.bg_fill = self.well;
         ctx.set_theme(if self.dark {
             egui::Theme::Dark
         } else {
@@ -209,7 +256,7 @@ impl Theme {
             style.visuals = visuals.clone();
             style.animation_time = 0.0;
             style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-            style.spacing.button_padding = egui::vec2(10.0, 4.0);
+            style.spacing.button_padding = egui::vec2(11.0, 4.0);
             style.interaction.selectable_labels = false;
             for (name, size) in [
                 (TextStyle::Body, 13.0),
@@ -266,29 +313,55 @@ fn font_data(name: &str) -> Option<FontData> {
     Some(FontData::from_owned(fs::read(font_file(name)?).ok()?))
 }
 
-/// Colours the title bar like the rest of the window. Windows 10 can't, and leaves it as
-/// it is.
+/// Puts the blurred desktop behind the window and its title bar, if `see_through`. Returns
+/// whether that worked: Windows 10 and early versions of 11 can't. Then the title bar gets
+/// the solid colour of the window, or on Windows 10 stays as it is.
 #[cfg(windows)]
-pub fn color_title_bar(window: isize, theme: &Theme) {
-    use windows_sys::Win32::Graphics::Dwm::{
-        DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
+pub fn dress_window(window: isize, theme: &Theme, see_through: bool) -> bool {
+    use windows_sys::Win32::{
+        Graphics::Dwm::{
+            DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT,
+            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+        },
+        UI::Controls::MARGINS,
     };
-    for (what, color) in [
-        (DWMWA_CAPTION_COLOR, theme.panel),
-        (DWMWA_TEXT_COLOR, theme.dim),
-        (DWMWA_BORDER_COLOR, theme.border),
-    ] {
-        let color = u32::from_le_bytes([color.r(), color.g(), color.b(), 0]);
-        // SAFETY: the call only reads the four bytes of the colour. A window that is gone
-        // gives an error, which doesn't matter.
-        unsafe {
-            DwmSetWindowAttribute(window as _, what as u32, (&raw const color).cast(), 4);
-        }
-    }
+    // SAFETY: the call only reads the four bytes of the value. A window that is gone gives
+    // an error, which doesn't matter.
+    let set = |what: i32, value: u32| unsafe {
+        DwmSetWindowAttribute(window as _, what as u32, (&raw const value).cast(), 4) >= 0
+    };
+    set(DWMWA_USE_IMMERSIVE_DARK_MODE, theme.dark.into());
+    let kind = if see_through {
+        DWMSBT_TRANSIENTWINDOW
+    } else {
+        DWMSBT_NONE
+    };
+    let glass = set(DWMWA_SYSTEMBACKDROP_TYPE, kind as u32) && see_through;
+    let size = if glass { -1 } else { 0 };
+    let margins = MARGINS {
+        cxLeftWidth: size,
+        cxRightWidth: size,
+        cyTopHeight: size,
+        cyBottomHeight: size,
+    };
+    // SAFETY: the call only reads the margins.
+    unsafe { DwmExtendFrameIntoClientArea(window as _, &margins) };
+    let plain = |color: Color32| u32::from_le_bytes([color.r(), color.g(), color.b(), 0]);
+    let caption = if glass {
+        DWMWA_COLOR_DEFAULT
+    } else {
+        plain(theme.panel)
+    };
+    set(DWMWA_CAPTION_COLOR, caption);
+    set(DWMWA_TEXT_COLOR, plain(theme.dim));
+    glass
 }
 
 #[cfg(not(windows))]
-pub fn color_title_bar(_: isize, _: &Theme) {}
+pub fn dress_window(_: isize, _: &Theme, _: bool) -> bool {
+    false
+}
 
 pub fn installed_fonts() -> Vec<&'static str> {
     let installed = |(_, file): &&(&str, &str)| *file == OWN_FONT || font_file(file).is_some();
@@ -304,7 +377,10 @@ pub fn load_fonts(ctx: &egui::Context, code: Option<&str>) {
     let code: Vec<&str> = chosen.chain(CODE_FONTS).map(|(_, file)| *file).collect();
     let wanted = [
         (FontFamily::Monospace, code),
-        (FontFamily::Proportional, vec!["segoeui.ttf"]),
+        (
+            FontFamily::Proportional,
+            vec!["SegUIVar.ttf", "segoeui.ttf"],
+        ),
     ];
     for (family, names) in wanted {
         let found = names

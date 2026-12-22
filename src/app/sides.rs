@@ -102,7 +102,7 @@ impl App {
     // ---- Drawing ----
 
     pub fn editors(&mut self, ui: &mut Ui, theme: &Theme) {
-        let frame = Frame::new().fill(theme.editor);
+        let frame = Frame::new();
         let other = self.other_side();
         if other.is_none() {
             self.beside = None;

@@ -16,6 +16,7 @@ use crate::{
     commands::{self, Command},
     complete::Item,
     document::{Place, Problem},
+    glass,
     theme::Theme,
     view,
     workspace::{Found, SearchOptions, read_folder},
@@ -23,39 +24,98 @@ use crate::{
 
 pub const ROW: f32 = 24.0;
 
+/// How round the page with the text is.
+pub const PAGE_CORNER: f32 = 12.0;
+
+/// The rounded shape that marks a row in a list.
+pub fn row_pill(row: Rect) -> Rect {
+    row.shrink2(vec2(6.0, 0.5))
+}
+
+/// The space between the page and the edge of the window.
+pub const GAP: f32 = 8.0;
+
+fn gap(panel: Panel, ui: &mut Ui) {
+    let panel = panel.exact_size(GAP).resizable(false);
+    panel
+        .show_separator_line(false)
+        .frame(Frame::new())
+        .show(ui, |_| {});
+}
+
+/// Keeps words readable when something bright is behind the window. It starts from nothing,
+/// because Windows draws the title bar above it.
+fn calm(ui: &Ui, theme: &Theme) {
+    let whole = ui.max_rect();
+    let middle = whole.top() + 44.0;
+    let mut mesh = egui::Mesh::default();
+    for (y, color) in [
+        (whole.top(), Color32::TRANSPARENT),
+        (middle, theme.calm),
+        (whole.bottom(), theme.calm),
+    ] {
+        mesh.colored_vertex(egui::pos2(whole.left(), y), color);
+        mesh.colored_vertex(egui::pos2(whole.right(), y), color);
+    }
+    for corner in [0, 2] {
+        mesh.add_triangle(corner, corner + 1, corner + 2);
+        mesh.add_triangle(corner + 1, corner + 2, corner + 3);
+    }
+    ui.painter().add(mesh);
+}
+
 impl App {
     pub fn draw(&mut self, ui: &mut Ui) {
         let theme = self.theme();
+        if self.see_through {
+            calm(ui, theme);
+        }
         self.status_bar(ui, theme);
         if self.sidebar.is_some() {
             Panel::left("sidebar")
                 .default_size(240.0)
                 .size_range(150.0..=600.0)
-                .frame(Frame::new().fill(theme.panel))
-                .show(ui, |ui| self.sidebar(ui, theme));
+                .show_separator_line(false)
+                .frame(Frame::new().inner_margin(Margin {
+                    left: 8,
+                    right: 6,
+                    top: 2,
+                    bottom: 2,
+                }))
+                .show(ui, |ui| {
+                    glass::panel(theme).show(ui, |ui| {
+                        self.sidebar(ui, theme);
+                        ui.set_min_height(ui.available_height());
+                    })
+                });
         }
         self.agent_panel(ui, theme);
+        // The page floats, with the same space on both sides.
+        if self.sidebar.is_none() {
+            gap(Panel::left("left_gap"), ui);
+        }
+        if !self.agent.open {
+            gap(Panel::right("right_gap"), ui);
+        }
         self.terminal_panel(ui, theme);
         if !self.tabs.is_empty() {
             Panel::top("tabs")
                 .exact_size(34.0)
                 .resizable(false)
-                .frame(Frame::new().fill(theme.panel))
+                .show_separator_line(false)
+                .frame(Frame::new())
                 .show(ui, |ui| self.tab_bar(ui, theme));
             if self.find.is_some() {
                 Panel::top("find")
                     .resizable(false)
-                    .frame(
-                        Frame::new()
-                            .fill(theme.panel)
-                            .inner_margin(Margin::symmetric(10, 6)),
-                    )
+                    .show_separator_line(false)
+                    .frame(Frame::new().inner_margin(Margin::symmetric(10, 6)))
                     .show(ui, |ui| self.find_bar(ui, theme));
             }
         }
         if self.tabs.is_empty() {
             CentralPanel::default()
-                .frame(Frame::new().fill(theme.editor))
+                .frame(Frame::new().fill(theme.page).corner_radius(PAGE_CORNER))
                 .show(ui, |ui| self.welcome(ui, theme));
         } else {
             self.editors(ui, theme);
@@ -94,15 +154,13 @@ impl App {
                         );
                         let on_cross = response.hover_pos().is_some_and(|p| cross.contains(p));
                         let painter = ui.painter();
-                        if active || Some(index) == other {
-                            // It covers the line below the tabs, and so joins the text.
-                            painter.rect_filled(rect, 0.0, theme.editor);
-                        }
-                        let line = Stroke::new(1.0, theme.border);
-                        painter.vline(rect.right() - 0.5, rect.y_range(), line);
+                        let pill = rect.shrink2(vec2(2.0, 4.0));
                         if active {
-                            let line = Stroke::new(1.0, theme.accent);
-                            painter.hline(rect.x_range(), rect.top() + 0.5, line);
+                            let edge = Stroke::new(1.0, theme.border);
+                            let inside = egui::StrokeKind::Inside;
+                            painter.rect(pill, 9.0, theme.raised, edge, inside);
+                        } else if Some(index) == other || response.hovered() {
+                            painter.rect_filled(pill, 9.0, theme.current_line);
                         }
                         let at =
                             egui::pos2(rect.left() + 14.0, rect.center().y - title.size().y / 2.0);
@@ -155,7 +213,7 @@ impl App {
             .resizable(false)
             .show_separator_line(false)
             .exact_size(112.0)
-            .frame(Frame::new().fill(theme.panel))
+            .frame(Frame::new())
             .show(ui, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(8.0);
@@ -195,14 +253,7 @@ impl App {
                 (Sidebar::Problems, "Problems"),
             ] {
                 let chosen = self.sidebar == Some(side);
-                let label = quiet_button(ui, name, chosen, theme);
-                if chosen {
-                    let line = label.rect.shrink2(vec2(7.0, 0.0));
-                    let stroke = Stroke::new(1.0, theme.accent);
-                    ui.painter()
-                        .hline(line.x_range(), line.bottom() + 1.5, stroke);
-                }
-                if label.clicked() {
+                if quiet_button(ui, name, chosen, theme).clicked() {
                     self.sidebar = Some(side);
                     self.repository_changed();
                     self.search.take_focus = side == Sidebar::Search;
@@ -260,7 +311,7 @@ impl App {
                         } else {
                             theme.current_line
                         };
-                        ui.painter().rect_filled(rect, 0.0, fill);
+                        ui.painter().rect_filled(row_pill(rect), 7.0, fill);
                     }
                     let left = rect.left() + 14.0 + *depth as f32 * 14.0;
                     for level in 0..*depth {
@@ -433,7 +484,8 @@ impl App {
                     let width = ui.available_width();
                     let (rect, response) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
                     if response.hovered() && matches!(row, Row::Match(_)) {
-                        ui.painter().rect_filled(rect, 0.0, theme.current_line);
+                        ui.painter()
+                            .rect_filled(row_pill(rect), 7.0, theme.current_line);
                     }
                     let (text, indent, color, font) = match row {
                         Row::File(path) => {
@@ -525,7 +577,7 @@ impl App {
                         }
                         Row::Problem(path, place, error, text) => {
                             if response.hovered() {
-                                clip.rect_filled(rect, 0.0, theme.current_line);
+                                clip.rect_filled(row_pill(rect), 7.0, theme.current_line);
                             }
                             let color = view::problem_color(*error, theme);
                             clip.circle_filled(left + vec2(16.0, 0.0), 2.5, color);
@@ -662,7 +714,7 @@ impl App {
                 screen.top() + 48.0,
             ))
             .show(&ctx, |ui| {
-                popup_frame(theme).show(ui, |ui| {
+                glass::popup(theme).show(ui, |ui| {
                     ui.set_width(width);
                     let input = ui.add(
                         TextEdit::singleline(&mut picker.query)
@@ -696,7 +748,7 @@ impl App {
                                 } else {
                                     theme.current_line
                                 };
-                                ui.painter().rect_filled(rect, 4.0, fill);
+                                ui.painter().rect_filled(rect, 7.0, fill);
                             }
                             if selected && moved {
                                 response.scroll_to_me(None);
@@ -763,24 +815,28 @@ impl App {
             .fixed_pos(beside(caret, vec2(width, height), screen))
             .constrain(false)
             .show(&ctx, |ui| {
-                popup_frame(theme).inner_margin(4).show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ScrollArea::vertical()
-                        .max_height(height - 8.0)
-                        .show(ui, |ui| {
-                            for (index, item) in list.shown.iter().enumerate() {
-                                let item = &list.items[*item];
-                                let response = suggestion(ui, item, index == list.chosen, theme);
-                                if index == list.chosen && moved {
-                                    response.scroll_to_me(None);
+                glass::popup(theme)
+                    .inner_margin(5)
+                    .radius(12.0)
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ScrollArea::vertical()
+                            .max_height(height - 8.0)
+                            .show(ui, |ui| {
+                                for (index, item) in list.shown.iter().enumerate() {
+                                    let item = &list.items[*item];
+                                    let response =
+                                        suggestion(ui, item, index == list.chosen, theme);
+                                    if index == list.chosen && moved {
+                                        response.scroll_to_me(None);
+                                    }
+                                    if response.clicked() {
+                                        clicked = Some(index);
+                                    }
                                 }
-                                if response.clicked() {
-                                    clicked = Some(index);
-                                }
-                            }
-                        });
-                });
+                            });
+                    });
             });
         if let Some(index) = clicked {
             list.chosen = index;
@@ -818,40 +874,45 @@ impl App {
             .fixed_pos(beside(caret, vec2(width, height), screen))
             .constrain(false)
             .show(&ctx, |ui| {
-                popup_frame(theme).inner_margin(4).show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ScrollArea::vertical()
-                        .max_height(height - 8.0)
-                        .show(ui, |ui| {
-                            for (index, title) in titles.into_iter().enumerate() {
-                                let size = vec2(ui.available_width(), ROW);
-                                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-                                let chosen = index == fixes.chosen;
-                                if chosen || response.hovered() {
-                                    let fill = if chosen {
-                                        theme.selection
-                                    } else {
-                                        theme.current_line
-                                    };
-                                    ui.painter().rect_filled(rect, 4.0, fill);
+                glass::popup(theme)
+                    .inner_margin(5)
+                    .radius(12.0)
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ScrollArea::vertical()
+                            .max_height(height - 8.0)
+                            .show(ui, |ui| {
+                                for (index, title) in titles.into_iter().enumerate() {
+                                    let size = vec2(ui.available_width(), ROW);
+                                    let (rect, response) =
+                                        ui.allocate_exact_size(size, Sense::click());
+                                    let chosen = index == fixes.chosen;
+                                    if chosen || response.hovered() {
+                                        let fill = if chosen {
+                                            theme.selection
+                                        } else {
+                                            theme.current_line
+                                        };
+                                        ui.painter().rect_filled(rect, 7.0, fill);
+                                    }
+                                    let bolt = Rect::from_center_size(
+                                        rect.left_center() + vec2(14.0, 0.0),
+                                        vec2(10.0, 13.0),
+                                    );
+                                    let color = if chosen { theme.accent } else { theme.dim };
+                                    draw_bolt(ui, bolt, color);
+                                    let place =
+                                        rect.left_center() + vec2(28.0, -title.size().y / 2.0);
+                                    let painter =
+                                        ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                                    painter.galley(place, title, theme.text);
+                                    if response.clicked() {
+                                        clicked = Some(index);
+                                    }
                                 }
-                                let bolt = Rect::from_center_size(
-                                    rect.left_center() + vec2(14.0, 0.0),
-                                    vec2(10.0, 13.0),
-                                );
-                                let color = if chosen { theme.accent } else { theme.dim };
-                                draw_bolt(ui, bolt, color);
-                                let place = rect.left_center() + vec2(28.0, -title.size().y / 2.0);
-                                let painter =
-                                    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-                                painter.galley(place, title, theme.text);
-                                if response.clicked() {
-                                    clicked = Some(index);
-                                }
-                            }
-                        });
-                });
+                            });
+                    });
             });
         if let (Some(index), Some(fixes)) = (clicked, &mut self.fixes) {
             fixes.chosen = index;
@@ -876,51 +937,49 @@ impl App {
         };
         let mut accept = false;
         let mut cancel = false;
-        let modal = egui::Modal::new(Id::unique("name"))
-            .frame(popup_frame(theme).inner_margin(18))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(400.0);
-                ui.label(RichText::new(title).size(16.0).strong());
-                ui.add_space(10.0);
-                let hint = match naming.what {
-                    What::File(_) => "Name, such as notes.txt or folder/notes.txt",
-                    _ => "Name",
+        let modal = glass::modal(Id::unique("name"), ui.ctx(), theme, |ui| {
+            ui.set_width(400.0);
+            ui.label(RichText::new(title).size(16.0).strong());
+            ui.add_space(10.0);
+            let hint = match naming.what {
+                What::File(_) => "Name, such as notes.txt or folder/notes.txt",
+                _ => "Name",
+            };
+            let input = ui.add(
+                TextEdit::singleline(&mut naming.text)
+                    .id(Id::unique("name_text"))
+                    .hint_text(hint)
+                    .margin(vec2(10.0, 8.0))
+                    .desired_width(f32::INFINITY),
+            );
+            if input.changed() {
+                naming.error = None;
+            }
+            if input.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                accept = true;
+            }
+            if std::mem::take(&mut naming.fresh) {
+                // Keep the ending, as it is rarely the part to change.
+                let end = match naming.text.rfind('.') {
+                    Some(dot) if dot > 0 => dot,
+                    _ => naming.text.len(),
                 };
-                let input = ui.add(
-                    TextEdit::singleline(&mut naming.text)
-                        .id(Id::unique("name_text"))
-                        .hint_text(hint)
-                        .margin(vec2(10.0, 8.0))
-                        .desired_width(f32::INFINITY),
-                );
-                if input.changed() {
-                    naming.error = None;
-                }
-                if input.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-                    accept = true;
-                }
-                if std::mem::take(&mut naming.fresh) {
-                    // Keep the ending, as it is rarely the part to change.
-                    let end = match naming.text.rfind('.') {
-                        Some(dot) if dot > 0 => dot,
-                        _ => naming.text.len(),
-                    };
-                    select_all_text(ui, input.id, &naming.text[..end]);
-                    input.request_focus();
-                }
-                let (note, color) = match (&naming.error, &naming.waiting) {
-                    (_, Some(_)) => ("Finding every use…", theme.dim),
-                    (Some(error), None) => (error.as_str(), theme.error),
-                    (None, None) => ("", theme.dim),
-                };
-                ui.add_space(4.0);
-                ui.label(RichText::new(note).color(color));
-                ui.add_space(8.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    accept |= ui.add(main_button(button, theme.accent, theme)).clicked();
-                    cancel |= ui.button("Cancel").clicked();
-                });
+                select_all_text(ui, input.id, &naming.text[..end]);
+                input.request_focus();
+            }
+            let (note, color) = match (&naming.error, &naming.waiting) {
+                (_, Some(_)) => ("Finding every use…", theme.dim),
+                (Some(error), None) => (error.as_str(), theme.error),
+                (None, None) => ("", theme.dim),
+            };
+            ui.add_space(4.0);
+            ui.label(RichText::new(note).color(color));
+            ui.add_space(8.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                accept |= ui.add(main_button(button, theme.accent, theme)).clicked();
+                cancel |= ui.button("Cancel").clicked();
             });
+        });
         if accept {
             self.accept_name();
             if self.naming.is_some() {
@@ -1006,35 +1065,33 @@ impl App {
             }
         };
         let mut answer = None;
-        let modal = egui::Modal::new(Id::unique("question"))
-            .frame(popup_frame(theme).inner_margin(18))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(400.0);
-                ui.label(RichText::new(title).size(16.0).strong());
-                ui.add_space(6.0);
-                ui.label(RichText::new(text).color(theme.dim));
-                ui.add_space(16.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let color = if deleting { theme.error } else { theme.accent };
-                    let save_button = ui.add(main_button(save, color, theme));
-                    if save_button.clicked() {
-                        answer = Some(Answer::Save);
-                    }
-                    if !discard.is_empty() && ui.button(discard).clicked() {
-                        answer = Some(Answer::Discard);
-                    }
-                    let cancel = ui.button(if asking_later { "Later" } else { "Cancel" });
-                    if cancel.clicked() {
-                        answer = Some(Answer::Cancel);
-                    }
-                    let editor = self.editor();
-                    if ui.memory(|memory| memory.focused().is_none_or(|id| id == editor)) {
-                        // A stray Enter should never delete anything.
-                        let first = if deleting { &cancel } else { &save_button };
-                        first.request_focus();
-                    }
-                });
+        let modal = glass::modal(Id::unique("question"), ui.ctx(), theme, |ui| {
+            ui.set_width(400.0);
+            ui.label(RichText::new(title).size(16.0).strong());
+            ui.add_space(6.0);
+            ui.label(RichText::new(text).color(theme.dim));
+            ui.add_space(16.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let color = if deleting { theme.error } else { theme.accent };
+                let save_button = ui.add(main_button(save, color, theme));
+                if save_button.clicked() {
+                    answer = Some(Answer::Save);
+                }
+                if !discard.is_empty() && ui.button(discard).clicked() {
+                    answer = Some(Answer::Discard);
+                }
+                let cancel = ui.button(if asking_later { "Later" } else { "Cancel" });
+                if cancel.clicked() {
+                    answer = Some(Answer::Cancel);
+                }
+                let editor = self.editor();
+                if ui.memory(|memory| memory.focused().is_none_or(|id| id == editor)) {
+                    // A stray Enter should never delete anything.
+                    let first = if deleting { &cancel } else { &save_button };
+                    first.request_focus();
+                }
             });
+        });
         if modal.should_close() {
             answer = answer.or(Some(Answer::Cancel));
         }
@@ -1046,14 +1103,13 @@ impl App {
     // ---- Status bar and welcome screen ----
 
     fn status_bar(&mut self, ui: &mut Ui, theme: &Theme) {
-        let frame = Frame::new()
-            .fill(theme.panel)
-            .inner_margin(Margin::symmetric(12, 0));
+        let frame = Frame::new().inner_margin(Margin::symmetric(16, 0));
         let project = self.project();
         let mut run = None;
         Panel::bottom("status")
             .exact_size(26.0)
             .resizable(false)
+            .show_separator_line(false)
             .frame(frame)
             .show(ui, |ui| {
                 // The right side goes first, and the left side gets the space that remains.
@@ -1151,7 +1207,7 @@ impl App {
                 let entry = commands::entry(command);
                 let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
                 if response.hovered() {
-                    ui.painter().rect_filled(rect, 5.0, theme.raised);
+                    ui.painter().rect_filled(rect, 9.0, theme.raised);
                 }
                 let font = FontId::proportional(13.0);
                 let painter = ui.painter();
@@ -1246,20 +1302,6 @@ pub fn beside(caret: Rect, size: egui::Vec2, screen: Rect) -> Pos2 {
     egui::pos2(left, top)
 }
 
-pub fn popup_frame(theme: &Theme) -> Frame {
-    Frame::new()
-        .fill(theme.raised)
-        .stroke(Stroke::new(1.0, theme.border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(8)
-        .shadow(egui::Shadow {
-            offset: [0, 6],
-            blur: 24,
-            spread: 0,
-            color: Color32::from_black_alpha(if theme.dark { 110 } else { 40 }),
-        })
-}
-
 /// Only words, until the pointer is on it.
 pub fn quiet_button(ui: &mut Ui, name: &str, chosen: bool, theme: &Theme) -> egui::Response {
     ui.scope(|ui| {
@@ -1271,6 +1313,10 @@ pub fn quiet_button(ui: &mut Ui, name: &str, chosen: bool, theme: &Theme) -> egu
         ] {
             style.bg_stroke = Stroke::NONE;
             style.weak_bg_fill = Color32::TRANSPARENT;
+            style.corner_radius = CornerRadius::same(9);
+        }
+        if chosen {
+            widgets.inactive.weak_bg_fill = theme.raised;
         }
         widgets.hovered.weak_bg_fill = theme.raised;
         widgets.active.weak_bg_fill = theme.border;
@@ -1285,7 +1331,7 @@ pub fn main_button<'a>(name: &str, color: Color32, theme: &Theme) -> egui::Butto
     let text = if theme.dark {
         theme.panel
     } else {
-        theme.editor
+        Color32::WHITE
     };
     egui::Button::new(RichText::new(name).color(text))
         .fill(color)
@@ -1316,7 +1362,7 @@ fn select_all_text(ui: &Ui, id: Id, text: &str) {
 pub fn draw_cross(ui: &Ui, rect: Rect, theme: &Theme, hovered: bool) {
     let painter = ui.painter();
     if hovered {
-        painter.rect_filled(rect, 4.0, theme.border);
+        painter.rect_filled(rect, 6.0, theme.border);
     }
     let color = if hovered { theme.text } else { theme.dim };
     let inner = Rect::from_center_size(rect.center(), vec2(7.0, 7.0));
@@ -1359,7 +1405,7 @@ fn suggestion(ui: &mut Ui, item: &Item, chosen: bool, theme: &Theme) -> egui::Re
         } else {
             theme.current_line
         };
-        ui.painter().rect_filled(rect, 4.0, fill);
+        ui.painter().rect_filled(rect, 7.0, fill);
     }
     let clip = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let name = clip.text(
