@@ -436,8 +436,8 @@ impl App {
                         let at = response.interact_pointer_pos();
                         if at.is_some_and(|at| at.x < rect.left() + 30.0) {
                             flip = Some(file.name.clone());
-                        } else if file.kind != Kind::Deleted && !file.name.ends_with('/') {
-                            open = Some(file.name.clone());
+                        } else if !file.name.ends_with('/') {
+                            open = Some((file.name.clone(), file.kind));
                         }
                     }
                     response.on_hover_text(&file.name);
@@ -448,9 +448,17 @@ impl App {
         {
             self.commits.left_out.insert(name);
         }
-        if let (Some(name), Some(workspace)) = (open, &self.workspace) {
+        if let (Some((name, kind)), Some(workspace)) = (open, &self.workspace) {
             let path = workspace.root.join(name);
-            self.open_file(&path);
+            match kind {
+                Kind::Changed | Kind::Deleted => {
+                    self.compare_file(&path, kind == Kind::Deleted);
+                }
+                // There is no single old version to put beside these.
+                Kind::New | Kind::Conflict => {
+                    self.open_file(&path);
+                }
+            }
         }
         if commit {
             self.commit();

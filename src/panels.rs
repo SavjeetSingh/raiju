@@ -113,7 +113,9 @@ impl App {
                     .show(ui, |ui| self.find_bar(ui, theme));
             }
         }
-        if self.tabs.is_empty() {
+        if self.comparing.is_some() {
+            self.comparison(ui, theme);
+        } else if self.tabs.is_empty() {
             CentralPanel::default()
                 .frame(Frame::new().fill(theme.page).corner_radius(PAGE_CORNER))
                 .show(ui, |ui| self.welcome(ui, theme));

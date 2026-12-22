@@ -36,7 +36,65 @@ pub struct Hunk {
     /// Lines in the text as it is now.
     pub new: Range<usize>,
     /// Lines in the last commit.
-    old: Range<usize>,
+    pub old: Range<usize>,
+}
+
+/// Lines of the last commit, and the lines of the text now that belong beside them.
+#[derive(Debug, PartialEq)]
+pub struct Stretch {
+    /// The first row, when both versions are side by side.
+    pub top: usize,
+    /// As many as the longer side needs.
+    pub rows: usize,
+    pub old: Range<usize>,
+    pub new: Range<usize>,
+    /// `None` where both are the same.
+    pub change: Option<Change>,
+}
+
+impl Stretch {
+    /// The old and the new line in a row. One of them can be missing.
+    pub fn lines(&self, row: usize) -> [Option<usize>; 2] {
+        let within = row.saturating_sub(self.top);
+        [&self.old, &self.new].map(|lines| {
+            let line = lines.start + within;
+            lines.contains(&line).then_some(line)
+        })
+    }
+}
+
+/// Lines up both versions, given how many lines they have. When there is no old version,
+/// everything is new.
+pub fn side_by_side(marks: &[Hunk], old_count: usize, new_count: usize) -> Vec<Stretch> {
+    let mut stretches = Vec::new();
+    let (mut top, mut old_at, mut new_at) = (0, 0, 0);
+    let mut add = |old: Range<usize>, new: Range<usize>, change| {
+        let rows = old.len().max(new.len());
+        if rows > 0 {
+            stretches.push(Stretch {
+                top,
+                rows,
+                old,
+                new,
+                change,
+            });
+        }
+        top += rows;
+    };
+    if old_count == 0 {
+        add(0..0, 0..new_count, Some(Change::Added));
+        return stretches;
+    }
+    for hunk in marks {
+        // While a new comparison is made, the marks can be for a longer text.
+        let old = hunk.old.start.min(old_count)..hunk.old.end.min(old_count);
+        let new = hunk.new.start.min(new_count)..hunk.new.end.min(new_count);
+        add(old_at..old.start, new_at..new.start, None);
+        (old_at, new_at) = (old.end, new.end);
+        add(old, new, Some(hunk.change));
+    }
+    add(old_at..old_count, new_at..new_count, None);
+    stretches
 }
 
 /// What is known about one open file.
@@ -69,6 +127,19 @@ impl Changes {
         let marks = || self.marks.iter().filter(|_| self.is_current(document));
         let exact = marks().find(|hunk| hunk.new.contains(&line));
         exact.or_else(|| marks().find(at))
+    }
+
+    /// Whether the marks are for this version of the text, and Git has answered.
+    pub fn is_ready(&self, document: &Document) -> bool {
+        match self.committed {
+            Some(_) => self.is_current(document),
+            None => self.fresh && self.loading.is_none(),
+        }
+    }
+
+    /// The file as it was last committed, if it ever was.
+    pub fn committed(&self) -> Option<&Arc<String>> {
+        self.committed.as_ref()
     }
 
     fn is_current(&self, document: &Document) -> bool {
@@ -163,9 +234,11 @@ pub fn finished<T>(work: &mut Option<Receiver<T>>) -> Option<Option<T>> {
 
 /// Reads the last committed version of a file.
 fn committed(path: &Path) -> Option<String> {
-    let name = path.file_name()?.to_str()?;
+    // The folder may have been deleted along with the file.
+    let folder = path.ancestors().skip(1).find(|folder| folder.is_dir())?;
+    let name = path.strip_prefix(folder).ok()?.to_str()?.replace('\\', "/");
     let output = quiet(Path::new("git"))
-        .current_dir(path.parent()?)
+        .current_dir(folder)
         .args(["cat-file", "blob", &format!("HEAD:./{name}")])
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
@@ -395,6 +468,38 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn both_versions_line_up() {
+        let (old, new) = ("a\nb\nc\nd", "a\nB\nB2\nc\nd\ne");
+        let marks = compare(old, new);
+        let rows = |stretches: Vec<Stretch>| -> Vec<[Option<usize>; 2]> {
+            let lines = |it: &Stretch| -> Vec<_> {
+                (it.top..it.top + it.rows)
+                    .map(|row| it.lines(row))
+                    .collect()
+            };
+            stretches.iter().flat_map(lines).collect()
+        };
+        assert_eq!(
+            rows(side_by_side(&marks, 4, 6)),
+            [
+                [Some(0), Some(0)],
+                [Some(1), Some(1)],
+                [None, Some(2)],
+                [Some(2), Some(3)],
+                [Some(3), Some(4)],
+                [None, Some(5)],
+            ]
+        );
+        assert_eq!(
+            rows(side_by_side(&[], 0, 2)),
+            [[None, Some(0)], [None, Some(1)]],
+            "a new file has nothing on the other side"
+        );
+        // Marks for a text that has become shorter.
+        assert!(rows(side_by_side(&marks, 4, 1)).len() >= 4);
+    }
 
     fn marks(hunks: &[Hunk]) -> Vec<(Range<usize>, Change)> {
         let mark = |hunk: &Hunk| (hunk.new.clone(), hunk.change);

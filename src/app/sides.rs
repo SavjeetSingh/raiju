@@ -23,6 +23,9 @@ pub struct Beside {
 impl App {
     /// The editor that commands and typing are for.
     pub fn editor(&self) -> Id {
+        if self.comparing.is_some() {
+            return compare::comparison_id();
+        }
         editor_id(self.beside.as_ref().is_some_and(|it| it.right_active))
     }
 

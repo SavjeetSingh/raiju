@@ -131,7 +131,7 @@ pub static STORM: Theme = Theme {
 pub static DAYLIGHT: Theme = Theme {
     dark: false,
     panel: rgb(0xf0f1f4),
-    calm: sheer(0xffffff, 0x50),
+    calm: sheer(0xffffff, 0x98),
     page: sheer(0xffffff, 0xcc),
     well: sheer(0xffffff, 0xa0),
     menu: sheer(0xfbfbfd, 0xf8),

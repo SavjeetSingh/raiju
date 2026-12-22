@@ -1951,6 +1951,72 @@ fn seeing_and_undoing_one_change() {
 }
 
 #[test]
+fn every_change_side_by_side() {
+    let files = [
+        ("a.txt", "one\ntwo\nthree\nfour\n"),
+        ("gone/b.txt", "old words\n"),
+    ];
+    let mut d = Driver::new("compare", &files);
+    d.commit_everything();
+    d.open("a.txt");
+    d.app.go_to(1, 0, 3);
+    d.type_text("2");
+    d.app.go_to(3, 4, 0);
+    d.key(Modifiers::NONE, Key::Enter);
+    d.type_text("five");
+    d.key(CTRL.plus(Modifiers::ALT), Key::D);
+    d.wait("compared", &|d| d.drawn.contains("Change 1 of 2"));
+    assert!(d.drawn.contains("two\n") && d.drawn.contains("2\n"));
+    assert!(d.drawn.contains("Now, not saved yet"), "{}", d.drawn);
+    d.key(Modifiers::ALT, Key::F3);
+    d.step(vec![]);
+    assert!(d.drawn.contains("Change 2 of 2"), "{}", d.drawn);
+
+    // Nothing can be typed or deleted here by accident.
+    let before = d.text();
+    d.type_text("x");
+    d.key(CTRL.plus(Modifiers::SHIFT), Key::K);
+    d.key(Modifiers::NONE, Key::Delete);
+    d.key(CTRL, Key::Z);
+    assert_eq!(d.text(), before);
+    assert!(d.app.comparing.is_some());
+    d.key(Modifiers::NONE, Key::Escape);
+    d.step(vec![]);
+    assert!(d.app.comparing.is_none());
+    d.type_text("!");
+    assert_ne!(d.text(), before, "the file has the keyboard again");
+
+    // Commands for the text go back to it.
+    d.run(Command::CompareFile);
+    assert!(d.app.comparing.is_some());
+    d.key(CTRL, Key::F);
+    assert!(d.app.comparing.is_none() && d.app.find.is_some());
+    d.key(CTRL, Key::S);
+
+    // A deleted file, along with its folder, from the list.
+    fs::remove_dir_all(d.folder.join("gone")).unwrap();
+    d.key(CTRL.plus(Modifiers::SHIFT), Key::G);
+    d.wait("deleted", &|d| d.drawn.contains("deleted"));
+    let at = d.in_terminal("b.txt");
+    d.click(at, Modifiers::NONE);
+    d.wait("old text", &|d| d.drawn.contains("old words"));
+    assert!(d.drawn.contains("Deleted\n"), "{}", d.drawn);
+    assert_eq!(d.app.tabs.len(), 1);
+    d.key(CTRL, Key::W);
+    assert!(d.app.comparing.is_none());
+    assert_eq!(d.app.tabs.len(), 1, "only the comparison closed");
+    assert!(!d.folder.join("gone").exists());
+
+    // A changed file, from the same list.
+    d.app.repository_changed();
+    d.wait("changed", &|d| d.drawn.contains("changed\n"));
+    let at = d.in_terminal("changed");
+    d.click(at, Modifiers::NONE);
+    d.step(vec![]);
+    assert!(d.app.comparing.is_some(), "a click shows its changes");
+}
+
+#[test]
 fn committing_from_the_sidebar() {
     let mut d = Driver::new("commit", &[("a.txt", "a"), ("b.txt", "b")]);
     d.commit_everything();
@@ -1978,7 +2044,10 @@ fn committing_from_the_sidebar() {
     d.key(CTRL, Key::S);
     d.wait("saved", &|d| !d.app.tabs[0].document.is_dirty());
     d.app.commit();
-    d.wait("committed", &|d| d.drawn.contains("Nothing changed"));
+    // Git can see the commit a moment before Raiju knows that it is done.
+    d.wait("committed", &|d| {
+        d.app.commits.is_free() && d.drawn.contains("Nothing changed")
+    });
     assert!(d.app.commits.message.is_empty());
     let status = crate::git::status(&d.folder).unwrap();
     assert!(status.files.is_empty());

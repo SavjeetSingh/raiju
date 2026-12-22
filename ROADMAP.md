@@ -16,6 +16,9 @@
   Alt+F3, to see the old text and put it back. The Git panel (Ctrl+Shift+G) lists the
   changed files and commits the ticked ones. A new folder is one row. It also pulls,
   pushes, and switches or makes branches. A pull that can't be done in full changes nothing.
+- **Every change side by side** (Ctrl+Alt+D, or click a changed file in the Git panel): the
+  last commit on the left, and the file now on the right. Alt+F3 goes to the next change.
+  Double-click a line to edit it, or press Esc to go back to the file.
 - **Run and test** (F5, Shift+F5): for Rust, Go, npm and Python projects, in the terminal.
 - **Problems** (Ctrl+Shift+M): every mistake that code help found, by file.
 - **Replace in all files** (Ctrl+Shift+H): changes open tabs only, so you save when ready.
@@ -58,6 +61,7 @@ Go and C/C++ haven't been tried yet.
 | `src/app/assist.rs` | Definitions, uses, hover and suggestions |
 | `src/app/repairs.rs` | Renaming everywhere, tidying on save and quick fixes |
 | `src/app/commits.rs` | The Git panel, the list of branches, and the old text of one change |
+| `src/app/compare.rs` | Every change in a file, side by side |
 | `src/app/agent.rs` | The agent panel, and doing what Claude asks for |
 | `src/app/sides.rs` | Two files side by side |
 | `src/app/running.rs` | Running and testing the project |

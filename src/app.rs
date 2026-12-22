@@ -31,6 +31,7 @@ use crate::{
 pub mod agent;
 mod assist;
 mod commits;
+pub mod compare;
 pub mod files;
 mod options;
 pub mod repairs;
@@ -41,6 +42,7 @@ mod terminals;
 use assist::{Looking, Waiting};
 use commits::Commits;
 pub use commits::count_of;
+use compare::Comparison;
 use files::{Naming, What};
 use options::Options;
 use repairs::{Fixes, Ready, Tidying, save_hint};
@@ -227,6 +229,8 @@ pub struct App {
     pub tabs: Vec<Tab>,
     pub active: usize,
     beside: Option<Beside>,
+    /// Shown instead of the active file.
+    pub comparing: Option<Comparison>,
     pub commits: Commits,
     pub agent: agent::Agent,
     /// How to run the active file's project, and which file that was found for.
@@ -293,6 +297,7 @@ impl App {
             tabs: Vec::new(),
             active: 0,
             beside: None,
+            comparing: None,
             commits: Commits::default(),
             agent: agent::Agent::new(session.agent.clone()),
             runner: None,
@@ -501,6 +506,7 @@ impl App {
 
     fn open_folder(&mut self, folder: PathBuf) {
         self.visiting = false;
+        self.comparing = None;
         self.tree = Tree::default();
         self.search.search = None;
         self.commits = Commits::default();
@@ -552,6 +558,7 @@ impl App {
 
     pub fn activate(&mut self, index: usize) {
         self.change_sides(index);
+        self.comparing = None;
         self.active = index;
         self.focus_editor = true;
         self.matches = Matches::default();
@@ -569,6 +576,7 @@ impl App {
     }
 
     fn go_to(&mut self, line: usize, column: usize, length: usize) {
+        self.comparing = None;
         if let Some(tab) = self.tabs.get_mut(self.active) {
             let start = tab.document.offset(line, column);
             tab.document.select(start, start + length);
@@ -699,6 +707,7 @@ impl App {
         for tab in &mut self.tabs {
             tab.changes.refresh();
         }
+        self.comparison_outdated();
         let mut reloaded = Vec::new();
         let mut failed = None;
         for tab in &mut self.tabs {
@@ -768,6 +777,9 @@ impl App {
         self.message = None;
         self.picker = None;
         self.focus_editor = true;
+        if self.command_while_comparing(command) {
+            return;
+        }
         match command {
             Command::NewFile => self.add_tab(Tab::new(Document::from_text(""))),
             Command::OpenFile => {
@@ -869,6 +881,7 @@ impl App {
             Command::Push => self.push(),
             Command::SwitchBranch => self.pick_branch(),
             Command::NextChange => self.next_change(),
+            Command::CompareFile => self.toggle_comparison(),
             Command::ShowChange => self.show_change(),
             Command::UndoChange => self.undo_change(),
             Command::SideBySide => self.toggle_sides(),
@@ -940,7 +953,9 @@ impl App {
             return;
         }
         let editor = self.editor();
-        let in_editor = ctx.memory(|memory| memory.has_focus(editor));
+        let focused = ctx.memory(|memory| memory.has_focus(editor));
+        // The comparison can't be edited, so the keys for editing do nothing there.
+        let in_editor = focused && self.comparing.is_none();
         let in_terminal = ctx.memory(|memory| memory.has_focus(terminal_id()));
         let mut commands = Vec::new();
         let mut escape = false;
@@ -963,6 +978,10 @@ impl App {
                     if used {
                         return false;
                     }
+                }
+                if *key == Key::Escape && focused && self.comparing.take().is_some() {
+                    self.focus_editor = true;
+                    return false;
                 }
                 if *key == Key::Escape && in_editor && self.close_change() {
                     return false;
@@ -1441,6 +1460,7 @@ impl App {
                 tab.changes.update(&tab.document, &self.wake);
             }
         }
+        self.update_comparison();
         self.update_matches();
         self.draw(ui);
         self.update_code_help(&ctx);
