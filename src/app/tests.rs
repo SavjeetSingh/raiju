@@ -424,6 +424,22 @@ fn copy_cut_and_paste() {
     assert_eq!(d.text(), "\ntwo\nx\ny");
 }
 
+/// The other tests bring their own clipboard, so they can't tell when Raiju was built without
+/// the real one. Then copying would only work inside Raiju. This only looks, because the
+/// clipboard belongs to the user.
+#[test]
+fn the_clipboard_is_shared_with_other_programs() {
+    use egui_winit::clipboard::Clipboard;
+    // SAFETY: without a display there is nothing that has to stay valid.
+    let mut clipboard = unsafe { Clipboard::new(None) };
+    // The stand-in always has a text, which is empty at first. A real one without text has none.
+    let text = clipboard.get();
+    assert!(
+        text.is_none_or(|text| !text.is_empty()),
+        "eframe needs its `clipboard` feature in Cargo.toml"
+    );
+}
+
 #[test]
 fn never_overwrites_changes_from_another_program() {
     let mut d = Driver::new("conflict", &[("a.txt", "a")]);

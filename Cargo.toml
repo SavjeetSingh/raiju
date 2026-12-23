@@ -14,11 +14,14 @@ codegen-units = 1
 
 [dev-dependencies]
 crossterm = "0.29.0"
+# Shows a test which clipboard eframe was built with.
+egui-winit = { version = "0.38.0", default-features = false }
 
 [dependencies]
 alacritty_terminal = { version = "0.26.0", default-features = false }
 anthropic = { version = "0.2.0", default-features = false, features = ["reqwest", "rustls"] }
-eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts"] }
+# Without `clipboard`, copying and pasting only works inside Raiju itself.
+eframe = { version = "0.38.0", default-features = false, features = ["clipboard", "default_fonts", "glow"] }
 ignore = "0.4.35"
 raw-window-handle = "0.6"
 regex = "1.13.2"
