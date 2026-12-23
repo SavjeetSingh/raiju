@@ -4,15 +4,19 @@
 use std::sync::mpsc::Receiver;
 
 use eframe::egui::{
-    Align2, Area, FontId, Frame, Id, Margin, Order, RichText, ScrollArea, Sense, TextEdit, vec2,
+    Align, Align2, Area, FontId, Frame, Id, Layout, Margin, Order, RichText, ScrollArea, Sense,
+    TextEdit, vec2,
 };
 
 use super::*;
 use crate::{
     branches,
     git::{self, Change, Kind, Status as Repository},
-    glass,
-    panels::{ROW, beside, main_button, row_pill},
+    glass, icons, menus,
+    panels::{ROW, beside, mark, note},
+    widgets::{
+        self, BOLD, Look, NORMAL, Pill, WithHint, main_button, wide_button, write, write_in,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -299,15 +303,10 @@ impl App {
     }
 
     pub fn git_panel(&mut self, ui: &mut Ui, theme: &Theme) {
-        let note = |ui: &mut Ui, text: &str| {
-            Frame::new()
-                .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| ui.label(RichText::new(text).color(theme.dim)));
-        };
         let status = match (&self.workspace, &self.commits.status) {
-            (None, _) => return note(ui, "Open a folder to see what changed in it"),
-            (_, None) => return note(ui, "Looking for changes…"),
-            (_, Some(Err(reason))) => return note(ui, reason),
+            (None, _) => return note(ui, "Open a folder to see what changed in it", theme),
+            (_, None) => return note(ui, "Looking for changes…", theme),
+            (_, Some(Err(reason))) => return note(ui, reason, theme),
             (_, Some(Ok(status))) => status,
         };
         let total = status.files.len();
@@ -320,49 +319,54 @@ impl App {
         let mut commit = false;
         let mut press = None;
         Frame::new()
-            .inner_margin(Margin::symmetric(10, 2))
+            .inner_margin(Margin::symmetric(8, 0))
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 let text = match job {
                     Some(Job::Switch) => "Switching…".into(),
                     _ => format!("On {}", status.branch),
                 };
-                let button = egui::Button::new(text).truncate();
-                let branch = ui.add_enabled(!busy, button);
-                if branch.on_hover_text("Switch to another branch").clicked() {
+                let branch = ui.add_enabled_ui(!busy, |ui| {
+                    widgets::dropdown(ui, Some(icons::BRANCH), &text, theme)
+                });
+                let hint = "Switch to another branch";
+                if branch.inner.with_hint(hint).clicked() {
                     press = Some(Command::SwitchBranch);
                 }
+                let half = (ui.available_width() - 6.0) / 2.0;
                 ui.horizontal(|ui| {
                     let with = |name: &str, count| match count {
                         0 => name.to_string(),
                         _ => format!("{name} {count}"),
                     };
+                    let mut button = |ready, icon, text: String| {
+                        let pill = Pill::new(&text, theme).icon(icon).wide(half);
+                        ui.add_enabled_ui(ready, |ui| pill.show(ui, theme)).inner
+                    };
                     let text = match job {
                         Some(Job::Pull) => "Pulling…".into(),
                         _ => with("Pull", status.behind),
                     };
-                    let button = ui.add_enabled(!busy && status.online, egui::Button::new(text));
-                    let button = button.on_hover_text("Get new commits from online");
+                    let pull = button(!busy && status.online, icons::DOWN, text);
+                    let pull = pull.with_hint("Get new commits from online");
                     let hint = "This branch isn't online yet";
-                    if button.on_disabled_hover_text(hint).clicked() {
+                    if pull.on_disabled_hover_text(hint).clicked() {
                         press = Some(Command::Pull);
                     }
                     let text = match job {
                         Some(Job::Push) => "Pushing…".into(),
                         _ => with("Push", status.ahead),
                     };
-                    let button = ui.add_enabled(!busy, egui::Button::new(text));
-                    if button.on_hover_text("Put your commits online").clicked() {
+                    let push = button(!busy, icons::UP, text);
+                    if push.with_hint("Put your commits online").clicked() {
                         press = Some(Command::Push);
                     }
                 });
-                ui.add(
-                    TextEdit::multiline(&mut self.commits.message)
-                        .id(Id::unique("commit_message"))
-                        .hint_text("What did you change?")
-                        .margin(vec2(8.0, 5.0))
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY),
-                );
+                let input = TextEdit::multiline(&mut self.commits.message)
+                    .hint_text("What did you change?")
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY);
+                menus::text_box(ui, "commit_message", input, theme);
                 let ready = wanted > 0 && !busy && !self.commits.message.trim().is_empty();
                 let text = match (job, wanted) {
                     (Some(Job::Commit), _) => "Committing…".into(),
@@ -373,15 +377,15 @@ impl App {
                     true => main_button(&text, theme.accent, theme),
                     false => egui::Button::new(text),
                 };
-                commit = ui.add_enabled(ready, button).clicked();
+                let button = ui.add_enabled_ui(ready, |ui| wide_button(ui, button));
+                commit = button.inner.clicked();
                 if let Some(error) = &self.commits.error {
                     ui.label(RichText::new(error).color(theme.error));
                 }
-                if total == 0 {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Nothing changed").color(theme.dim));
-                }
             });
+        if total == 0 {
+            note(ui, "Nothing changed", theme);
+        }
         ui.add_space(4.0);
 
         let mut flip = None;
@@ -393,54 +397,41 @@ impl App {
                 for file in &status.files[shown] {
                     let size = vec2(ui.available_width(), ROW);
                     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-                    if response.hovered() {
-                        ui.painter()
-                            .rect_filled(row_pill(rect), 7.0, theme.current_line);
-                    }
+                    let painter = ui.painter();
+                    mark(painter, rect, &response, false, theme);
                     let ticked = !self.commits.left_out.contains(&file.name);
-                    let centre = rect.left_center() + vec2(18.0, 0.0);
-                    let square = egui::Rect::from_center_size(centre, vec2(13.0, 13.0));
-                    tick_box(ui, square, ticked, theme);
+                    let centre = rect.left_center() + vec2(23.0, 0.0);
+                    let square = egui::Rect::from_center_size(centre, vec2(15.0, 15.0));
+                    tick_box(painter, square, ticked, theme);
                     let (word, color) = match file.kind {
                         Kind::New => ("new", theme.added),
                         Kind::Changed => ("changed", theme.changed),
                         Kind::Deleted => ("deleted", theme.error),
                         Kind::Conflict => ("conflict", theme.warning),
                     };
-                    let clip = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-                    let kind = clip.text(
-                        rect.right_center() - vec2(10.0, 0.0),
-                        Align2::RIGHT_CENTER,
-                        word,
-                        FontId::proportional(11.5),
-                        color,
-                    );
-                    let room = rect.with_max_x(kind.left() - 8.0);
-                    let clip = clip.with_clip_rect(room.intersect(clip.clip_rect()));
+                    let end = rect.right_center() - vec2(16.0, 0.0);
+                    let look = Look(11.5, NORMAL, color);
+                    let kind = write(painter, end, Align2::RIGHT_CENTER, word, look);
+                    let end = kind.left() - 8.0;
                     let (parent, name) = split_name(&file.name);
-                    let name = clip.text(
-                        rect.left_center() + vec2(32.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        name,
-                        FontId::proportional(13.0),
-                        if ticked { theme.text } else { theme.dim },
-                    );
-                    clip.text(
-                        egui::pos2(name.right() + 8.0, rect.center().y),
-                        Align2::LEFT_CENTER,
-                        parent,
-                        FontId::proportional(11.5),
-                        theme.faint,
-                    );
+                    let color = if ticked { theme.text } else { theme.dim };
+                    let look = Look(13.0, NORMAL, color);
+                    let at = rect.left_center() + vec2(38.0, 0.0);
+                    let name = write_in(painter, at, Align2::LEFT_CENTER, name, look, end - at.x);
+                    let at = egui::pos2(name.right() + 7.0, rect.center().y);
+                    if end - at.x > 24.0 {
+                        let look = Look(11.5, NORMAL, theme.faint);
+                        write_in(painter, at, Align2::LEFT_CENTER, parent, look, end - at.x);
+                    }
                     if response.clicked() {
                         let at = response.interact_pointer_pos();
-                        if at.is_some_and(|at| at.x < rect.left() + 30.0) {
+                        if at.is_some_and(|at| at.x < rect.left() + 35.0) {
                             flip = Some(file.name.clone());
                         } else if !file.name.ends_with('/') {
                             open = Some((file.name.clone(), file.kind));
                         }
                     }
-                    response.on_hover_text(&file.name);
+                    response.with_hint(&file.name);
                 }
             });
         if let Some(name) = flip
@@ -552,10 +543,17 @@ impl App {
             .show(&ctx, |ui| {
                 glass::popup(theme).show(ui, |ui| {
                     ui.set_width(width);
+                    // As high as the button, so that all of it is in one line.
+                    ui.spacing_mut().interact_size.y = 27.0;
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(title).color(theme.dim));
-                        put_back = ui.button(button).clicked();
-                        close = ui.button("Close").clicked();
+                        ui.add_space(4.0);
+                        ui.label(widgets::words(title, Look(13.0, BOLD, theme.text)));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let cross = icons::CROSS;
+                            close = widgets::icon_button(ui, cross, "Close (Esc)", false, theme)
+                                .clicked();
+                            put_back = ui.button(button).clicked();
+                        });
                     });
                     if old.is_empty() {
                         return;
@@ -612,15 +610,12 @@ fn what<'a>(mut files: impl Iterator<Item = &'a git::ChangedFile>) -> &'static s
     }
 }
 
-fn tick_box(ui: &Ui, square: egui::Rect, ticked: bool, theme: &Theme) {
-    let painter = ui.painter();
-    painter.rect_filled(square, 4.0, theme.well);
-    let border = egui::Stroke::new(1.0, theme.faint);
-    painter.rect_stroke(square, 4.0, border, egui::StrokeKind::Inside);
+fn tick_box(painter: &egui::Painter, square: egui::Rect, ticked: bool, theme: &Theme) {
+    let fill = if ticked { theme.border } else { theme.well };
+    let line = egui::Stroke::new(1.0, if ticked { theme.dim } else { theme.faint });
+    painter.rect(square, 4.5, fill, line, egui::StrokeKind::Inside);
     if ticked {
-        let points = [(-3.0, 0.0), (-1.0, 2.5), (3.5, -2.5)];
-        let points = points.map(|(x, y)| square.center() + vec2(x, y));
-        painter.line(points.to_vec(), egui::Stroke::new(1.3, theme.text));
+        icons::CHECK.paint(painter, square.center(), 12.0, theme.text);
     }
 }
 

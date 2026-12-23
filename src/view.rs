@@ -11,17 +11,20 @@ use std::{
 
 use eframe::egui::{
     self, Align, Color32, CursorIcon, Event, EventFilter, FontId, Galley, Id, ImeEvent, Key,
-    Modifiers, Pos2, Rect, Response, Sense, Stroke, Ui,
+    Modifiers, Pos2, Rangef, Rect, Response, Sense, Stroke, Ui,
     text::{CCursor, LayoutJob, TextFormat},
     vec2,
 };
 
 use crate::{
+    clipboard,
     document::{Document, Motion, Selection, cell_width, tab_width},
     git::{Change, Changes},
     hover::Piece,
+    icons,
     syntax::{Highlighter, Token, language_for},
     theme::Theme,
+    widgets::typed_last,
     wrap::{Rows, width_of},
 };
 
@@ -30,6 +33,8 @@ const LONG_LINE: usize = 1_000;
 /// Lines coloured per frame when jumping far into a big file.
 const SCAN_BUDGET: usize = 20_000;
 const SCROLLBAR: f32 = 12.0;
+/// The space above the first line.
+pub const TOP: f32 = 6.0;
 /// How far left of the text, in letters, the marks of changes are,
 const MARKS: f32 = 1.4;
 /// and how much room the arrows that fold blocks have there.
@@ -121,6 +126,8 @@ pub struct Look<'a> {
     pub theme: &'a Theme,
     pub size: f32,
     pub wrap: bool,
+    /// The page is already there, because it also has a title.
+    pub has_page: bool,
 }
 
 /// Places found by the search bar. `current` is the one the cursor is on.
@@ -132,6 +139,8 @@ pub struct Matches {
 
 struct Metrics {
     area: Rect,
+    /// Where the first line begins, as long as nothing has scrolled away.
+    top: f32,
     text: Rect,
     row: f32,
     letter: f32,
@@ -142,7 +151,12 @@ struct Metrics {
 
 impl Metrics {
     fn rows(&self) -> f64 {
-        f64::from(self.area.height() / self.row)
+        f64::from((self.area.bottom() - self.top) / self.row)
+    }
+
+    /// Where the scroll bar goes. It stays clear of the round corners.
+    fn track(&self) -> Rangef {
+        self.area.y_range().shrink(6.0)
     }
 }
 
@@ -273,7 +287,11 @@ impl Placed {
 
 fn lines_in_view(ground: &Ground, metrics: &Metrics, scroll: f64) -> Vec<Placed> {
     let (line, row) = ground.spot(scroll);
-    let mut top = f64::from(metrics.area.top()) - row * f64::from(metrics.row);
+    // The end of what has scrolled away still shows in the space above the first line.
+    let above = f64::from((metrics.top - metrics.area.top()) / metrics.row);
+    let above = if line == 0 { above.min(row) } else { above };
+    let (line, row) = ground.walk((line, row), -above);
+    let mut top = f64::from(metrics.top) - (above + row) * f64::from(metrics.row);
     let mut placed = Vec::new();
     let mut next = Some(line);
     while let Some(line) = next.filter(|_| top < f64::from(metrics.area.bottom())) {
@@ -305,6 +323,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, look: &Look) -> Response {
     let fits = ((text.width() / letter).max(1.0) as usize).saturating_sub(1);
     let metrics = Metrics {
         area,
+        top: area.top() + TOP,
         text,
         row: row_height(look.size),
         letter,
@@ -313,14 +332,18 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, look: &Look) -> Response {
     };
 
     if response.has_focus() {
+        // While its menu is open, the keys are for that.
+        let typing = !response.context_menu_opened();
         let filter = EventFilter {
-            tab: true,
-            horizontal_arrows: true,
-            vertical_arrows: true,
-            escape: true,
+            tab: typing,
+            horizontal_arrows: typing,
+            vertical_arrows: typing,
+            escape: typing,
         };
         ui.memory_mut(|memory| memory.set_focus_lock_filter(look.id, filter));
-        keyboard(ui, tab, &metrics);
+        if typing {
+            keyboard(ui, tab, &metrics);
+        }
     }
     mouse(ui, tab, &response, &metrics);
 
@@ -345,7 +368,8 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, look: &Look) -> Response {
         painted.problems.iter().find(under)
     });
     let problem = pointed.map(|(_, index)| *index);
-    if problem.is_some() || !look.about.is_empty() {
+    let known = problem.is_some() || !look.about.is_empty();
+    if known && !typed_last(ui.ctx()) {
         explain(&response, &tab.document, problem, look.about, look.theme);
     }
     tab.caret = painted.caret;
@@ -360,9 +384,11 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, look: &Look) -> Response {
 
 fn keyboard(ui: &mut Ui, tab: &mut Tab, metrics: &Metrics) {
     let events = ui.input(|input| input.events.clone());
+    let words = clipboard::words_selected(ui.ctx());
     for event in events {
         let document = &mut tab.document;
         let handled = match event {
+            Event::Copy | Event::Cut if words => false,
             Event::Text(text) => {
                 for c in text.chars() {
                     document.type_char(c);
@@ -375,15 +401,15 @@ fn keyboard(ui: &mut Ui, tab: &mut Tab, metrics: &Metrics) {
                 true
             }
             Event::Paste(text) => {
-                document.paste(&text);
+                clipboard::paste(ui.ctx(), document, &text);
                 true
             }
             Event::Copy => {
-                ui.ctx().copy_text(document.copy());
+                clipboard::copy(ui.ctx(), document);
                 false
             }
             Event::Cut => {
-                ui.ctx().copy_text(document.cut());
+                clipboard::cut(ui.ctx(), document);
                 true
             }
             Event::Key {
@@ -396,6 +422,9 @@ fn keyboard(ui: &mut Ui, tab: &mut Tab, metrics: &Metrics) {
         };
         if handled {
             tab.reveal = Some(Reveal::Nearest);
+            if words {
+                clipboard::unselect_words(ui.ctx());
+            }
         }
     }
 }
@@ -521,12 +550,22 @@ fn mouse(ui: &mut Ui, tab: &mut Tab, response: &Response, metrics: &Metrics) {
     if !down {
         tab.dragging_bar = false;
     }
+    let menu = ui.input(|input| input.pointer.secondary_pressed());
+    if menu && response.contains_pointer() && !on_bar {
+        response.request_focus();
+        // The menu is for what is selected, if that is where the pointer is.
+        let at = position_at(ui, tab, metrics, pointer);
+        let around = |s: &Selection| !s.is_empty() && (s.start()..=s.end()).contains(&at);
+        if !tab.document.selections().iter().any(around) {
+            tab.document.select(at, at);
+        }
+    }
     if tab.pressed_beside {
         tab.pressed_beside = down;
         return;
     }
     if tab.dragging_bar {
-        let part = (pointer.y - metrics.area.top()) / metrics.area.height();
+        let part = (pointer.y - metrics.track().min) / metrics.track().span();
         let middle = f64::from(part) * tab.document.line_count() as f64;
         tab.scroll = (middle - metrics.rows() / 2.0).max(0.0);
         return;
@@ -814,7 +853,7 @@ fn lay_out(
 
 fn position_at(ui: &Ui, tab: &Tab, metrics: &Metrics, pointer: Pos2) -> usize {
     let ground = Ground::new(&tab.document, metrics.wrap);
-    let down = f64::from((pointer.y - metrics.area.top()) / metrics.row);
+    let down = f64::from((pointer.y - metrics.top) / metrics.row);
     let (line, row) = ground.walk(ground.spot(tab.scroll), down);
     let rows = ground.rows(line);
     let row = (row as usize).min(rows.count() - 1);
@@ -926,7 +965,9 @@ fn paint(
     let (theme, matches) = (look.theme, look.matches);
     let document = &tab.document;
     let painter = ui.painter_at(metrics.area);
-    painter.rect_filled(metrics.area, crate::panels::PAGE_CORNER, theme.page);
+    if !look.has_page {
+        crate::panels::page(&painter, metrics.area, theme);
+    }
     let text_clip = Rect::from_min_max(metrics.text.min - vec2(2.0, 0.0), metrics.text.max);
     let inside = painter.with_clip_rect(text_clip.intersect(painter.clip_rect()));
     let origin = metrics.text.left() - tab.scroll_x;
@@ -1010,7 +1051,7 @@ fn paint(
         }
         for cell in (tab_width()..guide_depth).step_by(tab_width()) {
             let x = origin + cell as f32 * metrics.letter;
-            let stroke = Stroke::new(1.0, theme.border);
+            let stroke = Stroke::new(1.0, theme.line);
             inside.vline(x, one.top..=one.bottom(metrics), stroke);
         }
 
@@ -1080,7 +1121,8 @@ fn paint(
                 metrics.text.left() - FOLD_ARROW / 2.0 * metrics.letter,
                 one.top + metrics.row / 2.0,
             );
-            fold_arrow(&painter, centre, folded, theme);
+            let arrow = if folded { icons::OPENS } else { icons::NEXT };
+            arrow.paint(&painter, centre, 12.0, theme.dim);
         }
 
         for index in &near {
@@ -1163,16 +1205,6 @@ fn paint(
     }
 }
 
-fn fold_arrow(painter: &egui::Painter, centre: Pos2, folded: bool, theme: &Theme) {
-    let points = if folded {
-        [(-1.5, -3.0), (1.5, 0.0), (-1.5, 3.0)]
-    } else {
-        [(-3.0, -1.5), (0.0, 1.5), (3.0, -1.5)]
-    };
-    let points = points.map(|(x, y)| centre + vec2(x, y));
-    painter.line(points.to_vec(), Stroke::new(1.3, theme.dim));
-}
-
 /// Draws a bar beside lines that changed since the last commit. Returns where the change
 /// is that is shown in full.
 fn change_marks(
@@ -1244,8 +1276,9 @@ fn scrollbar(
 ) {
     let document = &tab.document;
     let total = document.line_count() as f64 + metrics.rows() - 1.0;
-    let height = f64::from(metrics.area.height());
-    let y = |line: f64| metrics.area.top() + (line / total * height) as f32;
+    let track = metrics.track();
+    let height = f64::from(track.span());
+    let y = |line: f64| track.min + (line / total * height) as f32;
     let (left, right) = (metrics.text.right(), metrics.area.right());
 
     let last = document.line_count() - 1;
@@ -1257,14 +1290,11 @@ fn scrollbar(
         };
         let length = (shown / total * height).clamp(28.0, height.max(28.0)) as f32;
         let thumb = Rect::from_min_size(
-            egui::pos2(
-                left + 3.0,
-                y(tab.scroll).min(metrics.area.bottom() - length),
-            ),
+            egui::pos2(left + 3.0, y(tab.scroll).min(track.max - length)),
             vec2(SCROLLBAR - 6.0, length),
         );
         let active = tab.dragging_bar || response.hover_pos().is_some_and(|p| p.x >= left);
-        painter.rect_filled(thumb, 2.0, if active { theme.faint } else { theme.border });
+        painter.rect_filled(thumb, 3.0, if active { theme.faint } else { theme.border });
     }
     for error in [false, true] {
         let all = document.problems.iter().filter(|p| p.error == error);

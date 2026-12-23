@@ -43,6 +43,11 @@ impl Workspace {
         workspace
     }
 
+    #[cfg(test)]
+    pub fn is_listing(&self) -> bool {
+        self.listing.is_some()
+    }
+
     pub fn refresh(&mut self, wake: Wake) {
         let (sender, receiver) = mpsc::channel();
         let root = self.root.clone();
@@ -218,6 +223,8 @@ pub struct Found {
     pub column: usize,
     pub length: usize,
     pub preview: String,
+    /// Where it starts in the preview.
+    pub in_preview: usize,
 }
 
 /// A search running in the background. Dropping it stops the search.
@@ -289,12 +296,14 @@ impl Search {
                 let found = places.iter().map(|place| {
                     let range = document.range_of(place);
                     let (line, column) = document.position(range.start);
+                    let (preview, in_preview) = preview(&document.line(line).to_string(), column);
                     Found {
                         path: path.clone(),
                         line,
                         column,
                         length: range.len(),
-                        preview: preview(&document.line(line).to_string(), column),
+                        preview,
+                        in_preview,
                     }
                 });
                 let _ = sender.send(found.collect());
@@ -338,13 +347,14 @@ impl Drop for Search {
     }
 }
 
-/// Starts near the match, so long lines still show it.
-fn preview(line: &str, column: usize) -> String {
+/// Starts near the match, so long lines still show it. Also returns where the match is.
+fn preview(line: &str, column: usize) -> (String, usize) {
     let skip = match column.saturating_sub(40) {
         0 => line.chars().take_while(|c| c.is_whitespace()).count(),
         skip => skip,
     };
-    line.chars().skip(skip).take(200).collect()
+    let shown = line.chars().skip(skip).take(200).collect();
+    (shown, column.saturating_sub(skip))
 }
 
 fn search_file(path: &Path, pattern: &Regex) -> Vec<Found> {
@@ -368,12 +378,14 @@ fn search_file(path: &Path, pattern: &Regex) -> Vec<Found> {
         counted = hit.start();
         let whole = text[line_start..].lines().next().unwrap_or_default();
         let column = text[line_start..hit.start()].chars().count();
+        let (preview, in_preview) = preview(whole, column);
         found.push(Found {
             path: path.to_path_buf(),
             line,
             column,
             length: hit.as_str().chars().count(),
-            preview: preview(whole, column),
+            preview,
+            in_preview,
         });
         if found.len() >= MOST_RESULTS {
             break;
@@ -421,6 +433,7 @@ mod tests {
         let places: Vec<_> = search.found.iter().map(|f| (f.line, f.column)).collect();
         assert_eq!(places, [(1, 4), (1, 11)]);
         assert_eq!(search.found[0].preview, "é Needle needle");
+        assert_eq!(search.found[0].in_preview, 2);
         fs::remove_dir_all(&root).unwrap();
     }
 

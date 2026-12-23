@@ -3,7 +3,7 @@
 use eframe::egui::{Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 
 use super::*;
-use crate::panels::GAP;
+use crate::panels::{BAR, GAP, tab_cross, tab_id};
 
 mod servers;
 
@@ -12,6 +12,8 @@ struct Driver {
     app: App,
     folder: PathBuf,
     clipboard: String,
+    /// What the window system answers in the next frame, as after "Paste" in a menu.
+    answers: Vec<Event>,
     /// All text drawn in the last frame.
     drawn: String,
     shapes: Vec<egui::Shape>,
@@ -19,6 +21,8 @@ struct Driver {
 
 const CTRL: Modifiers = Modifiers::COMMAND;
 const SIZE: egui::Vec2 = vec2(1000.0, 700.0);
+/// Where the first line of a file begins.
+const PAGE: f32 = BAR + crate::view::TOP;
 
 impl Driver {
     fn new(name: &str, files: &[(&str, &str)]) -> Self {
@@ -37,6 +41,7 @@ impl Driver {
             app,
             folder,
             clipboard: String::new(),
+            answers: Vec::new(),
             drawn: String::new(),
             shapes: Vec::new(),
         };
@@ -98,7 +103,7 @@ impl Driver {
         let x = GAP + (6.0 + column as f32 + 0.5) * letter;
         self.step(vec![Event::PointerMoved(pos2(
             x,
-            34.0 + (line as f32 + 0.5) * row,
+            PAGE + (line as f32 + 0.5) * row,
         ))]);
     }
 
@@ -124,6 +129,7 @@ impl Driver {
     }
 
     fn step(&mut self, mut events: Vec<Event>) {
+        events.splice(0..0, self.answers.drain(..));
         let modifiers = events.iter().rev().find_map(|event| match event {
             Event::Key { modifiers, .. } | Event::PointerButton { modifiers, .. } => {
                 Some(*modifiers)
@@ -149,14 +155,68 @@ impl Driver {
                 self.clipboard = text;
             }
         }
+        let windows = output.viewport_output.into_values();
+        for command in windows.flat_map(|window| window.commands) {
+            self.answers.extend(match command {
+                ViewportCommand::RequestCut => Some(Event::Cut),
+                ViewportCommand::RequestCopy => Some(Event::Copy),
+                ViewportCommand::RequestPaste => Some(self.pasted()),
+                _ => None,
+            });
+        }
+    }
+
+    /// Long enough that the next click isn't taken for a double click.
+    fn pause(&mut self) {
+        for _ in 0..60 {
+            self.step(vec![]);
+        }
+    }
+
+    /// What the window system makes of Ctrl+V.
+    fn pasted(&self) -> Event {
+        Event::Paste(self.clipboard.replace("\r\n", "\n"))
+    }
+
+    /// Chooses something in the menu that is open.
+    fn choose(&mut self, name: &str) {
+        let at = self.in_terminal(name);
+        self.click(at, Modifiers::NONE);
+        self.step(vec![]);
+        self.step(vec![]);
+    }
+
+    /// The middles of what can be clicked and is this large, in the order of reading. That
+    /// finds what has no words, such as a switch.
+    fn places(&self, size: egui::Vec2) -> Vec<Pos2> {
+        let mut found = self.ctx.viewport(|viewport| {
+            let widgets = viewport.prev_pass.widgets.layers();
+            let all = widgets.flat_map(|(_, widgets)| widgets.iter());
+            let same = all.filter(|it| it.sense.senses_click() && it.rect.size() == size);
+            same.map(|it| it.rect.center()).collect::<Vec<Pos2>>()
+        });
+        found.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
+        found
     }
 
     /// Runs frames until background work has been picked up.
     fn settle(&mut self) {
-        for _ in 0..20 {
+        let began = std::time::Instant::now();
+        let mut frames = 0;
+        // Listing and searching a folder take longer while the computer is busy.
+        while frames < 20 || self.is_searching() {
+            assert!(began.elapsed().as_secs() < 60, "still searching");
             self.step(vec![]);
             std::thread::sleep(std::time::Duration::from_millis(5));
+            frames += 1;
         }
+    }
+
+    fn is_searching(&self) -> bool {
+        let app = &self.app;
+        let listing = app.workspace.as_ref().is_some_and(|it| it.is_listing());
+        let searching = app.search.search.as_ref().is_some_and(|it| it.running);
+        listing || searching || app.definition.is_some()
     }
 
     fn key(&mut self, modifiers: Modifiers, key: Key) {
@@ -386,12 +446,8 @@ fn tapping_the_cross_closes_a_tab_though_the_finger_is_gone() {
     d.app.sidebar = None;
     d.open("a.txt");
     d.type_text("new ");
-    let title = d.app.tab().unwrap().title();
-    let font = egui::FontId::proportional(13.0);
-    let width = d
-        .ctx
-        .fonts_mut(|f| f.layout_no_wrap(title, font, egui::Color32::WHITE).size().x);
-    let at = pos2(GAP + width + 48.0 - 17.0, 17.0);
+    let tab = tab_id(d.app.tab().unwrap().id);
+    let at = tab_cross(d.ctx.read_response(tab).unwrap().rect).center();
     let button = |pressed| Event::PointerButton {
         pos: at,
         button: PointerButton::Primary,
@@ -409,10 +465,9 @@ fn copy_cut_and_paste() {
     let mut d = Driver::new("clipboard", &[("a.txt", "one\ntwo\n")]);
     d.open("a.txt");
     d.step(vec![Event::Copy]);
-    assert_eq!(
-        d.clipboard, "one\n",
-        "with nothing selected, copies the line"
-    );
+    // Every program for Windows understands this end of a line. Some understand no other.
+    let line = if cfg!(windows) { "one\r\n" } else { "one\n" };
+    assert_eq!(d.clipboard, line, "with nothing selected, copies the line");
     d.key(CTRL.plus(Modifiers::SHIFT), Key::ArrowRight);
     d.step(vec![Event::Cut]);
     assert_eq!(
@@ -422,6 +477,154 @@ fn copy_cut_and_paste() {
     d.key(CTRL, Key::End);
     d.step(vec![Event::Paste("x\r\ny".into())]);
     assert_eq!(d.text(), "\ntwo\nx\ny");
+}
+
+#[test]
+fn a_copied_line_goes_above_the_line_with_the_cursor() {
+    let mut d = Driver::new("clipboard-lines", &[("a.txt", "one\ntwo\n")]);
+    d.open("a.txt");
+    d.step(vec![Event::Copy]);
+    d.key(Modifiers::NONE, Key::ArrowDown);
+    d.key(Modifiers::NONE, Key::ArrowRight);
+    let pasted = d.pasted();
+    d.step(vec![pasted.clone()]);
+    assert_eq!(d.text(), "one\none\ntwo\n");
+    assert_eq!(d.cursor(), (2, 1), "still after the t of two");
+    d.step(vec![Event::Cut]);
+    assert_eq!(d.text(), "one\none\n");
+    d.key(CTRL, Key::Z);
+
+    // The same words from another program are only words.
+    d.key(CTRL.plus(Modifiers::SHIFT), Key::ArrowRight);
+    d.step(vec![Event::Copy, pasted]);
+    assert_eq!(d.text(), "one\none\ntone\n\n");
+}
+
+#[test]
+fn a_right_click_in_the_text_brings_up_the_clipboard() {
+    let files = [("a.txt", "one two\nthree\n"), ("b.txt", "bee")];
+    let mut d = Driver::new("clipboard-menu", &files);
+    d.app.sidebar = None;
+    d.open("a.txt");
+    d.app.tabs[0].document.select(4, 7);
+    let two = d.at(0.0, 5.0);
+    d.right_click(two);
+    for word in [
+        "Cut",
+        "Copy",
+        "Ctrl+C",
+        "Paste",
+        "Select all",
+        "Go to definition",
+    ] {
+        assert!(
+            d.drawn.contains(&format!("{word}\n")),
+            "{word}: {}",
+            d.drawn
+        );
+    }
+    d.choose("Copy");
+    assert_eq!(d.clipboard, "two", "a click on what is selected keeps it");
+    assert!(!d.drawn.contains("Go to definition"), "the menu is gone");
+
+    // Anywhere else, the cursor goes there first.
+    let three = d.at(1.0, 0.0);
+    d.right_click(three);
+    assert_eq!(d.cursor(), (1, 0));
+    d.choose("Paste");
+    assert_eq!(d.text(), "one two\ntwothree\n");
+    d.type_text("!");
+    assert_eq!(d.text(), "one two\ntwo!three\n", "and typing goes on");
+
+    // The arrow keys are for the menu while it is open, and Escape only closes that.
+    d.key(CTRL, Key::F);
+    d.app.focus_editor = true;
+    d.step(vec![]);
+    d.app.tabs[0].document.select(0, 3);
+    d.step(vec![]);
+    let one = d.app.tabs[0].caret.unwrap().center() - vec2(2.0 * d.cell().0, 0.0);
+    d.right_click(one);
+    d.key(Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(d.app.tab().unwrap().document.primary().range(), 0..3);
+    d.key(Modifiers::NONE, Key::Escape);
+    d.step(vec![]);
+    assert!(!d.drawn.contains("Go to definition") && d.app.find.is_some());
+    d.right_click(one);
+    d.key(Modifiers::NONE, Key::ArrowDown);
+    d.key(Modifiers::NONE, Key::Enter);
+    d.step(vec![]);
+    assert_eq!(d.clipboard, "one", "the first row is Cut");
+    assert_eq!(d.text(), " two\ntwo!three\n");
+
+    // The palette has the same commands.
+    d.run(Command::SelectAll);
+    d.run(Command::Copy);
+    assert_eq!(d.clipboard.replace('\r', ""), " two\ntwo!three\n");
+    d.run(Command::Cut);
+    assert_eq!(d.text(), "");
+    d.run(Command::Paste);
+    d.step(vec![]);
+    d.step(vec![]);
+    assert_eq!(d.text(), " two\ntwo!three\n");
+}
+
+#[test]
+fn a_right_click_goes_to_the_other_side() {
+    let mut d = Driver::new("clipboard-sides", &[("a.txt", "left"), ("b.txt", "right")]);
+    d.app.sidebar = None;
+    d.open("a.txt");
+    d.open("b.txt");
+    d.run(Command::SideBySide);
+    d.step(vec![]);
+    let (active, other) = (d.app.active, d.app.other_side().unwrap());
+    let there = d.app.tabs[other].caret.unwrap().center();
+    d.clipboard = "new ".into();
+    d.right_click(there);
+    assert_eq!((d.app.active, d.app.other_side()), (other, Some(active)));
+    d.choose("Paste");
+    assert_eq!(d.text(), ["new left", "new right"][other]);
+}
+
+#[test]
+fn a_right_click_in_a_box_keeps_what_is_selected() {
+    let mut d = Driver::new("clipboard-box", &[("a.txt", "some words")]);
+    d.open("a.txt");
+    d.key(CTRL, Key::F);
+    d.step(vec![]);
+    d.type_text("words here");
+    // Boxes look for the key itself, and not for what it means on this system.
+    let ctrl = CTRL.plus(Modifiers::CTRL);
+    d.key(ctrl.plus(Modifiers::SHIFT), Key::ArrowLeft);
+    let found = |d: &Driver| d.app.find.as_ref().map(|find| find.query.clone());
+    let box_at = d.in_terminal("words here");
+    d.right_click(box_at);
+    d.choose("Copy");
+    assert_eq!(d.clipboard, "here", "not where the pointer was");
+    d.right_click(box_at);
+    d.choose("Cut");
+    assert_eq!(found(&d).as_deref(), Some("words "));
+    d.right_click(box_at);
+    d.key(Modifiers::NONE, Key::Escape);
+    d.step(vec![]);
+    assert_eq!(found(&d).as_deref(), Some("words "), "only the menu closed");
+    d.pause();
+    d.click(box_at, Modifiers::NONE);
+    d.pause();
+    d.right_click(box_at);
+    d.choose("Paste");
+    assert_eq!(found(&d).as_deref(), Some("herewords "), "at the pointer");
+    assert_eq!(d.text(), "some words");
+
+    // The list stays open while its box shows a menu.
+    d.key(CTRL, Key::P);
+    d.step(vec![]);
+    d.type_text("zz");
+    d.key(CTRL, Key::A);
+    let box_at = d.in_terminal("zz");
+    d.right_click(box_at);
+    d.choose("Cut");
+    assert_eq!(d.clipboard, "zz");
+    assert_eq!(d.app.picker.as_ref().unwrap().query, "");
 }
 
 /// The other tests bring their own clipboard, so they can't tell when Raiju was built without
@@ -469,7 +672,7 @@ fn clicking_places_cursors_even_after_tabs() {
     let at = |line: f32| {
         pos2(
             GAP + (6.0 + 4.0 + 1.0) * letter + 1.0,
-            34.0 + (line + 0.5) * row,
+            PAGE + (line + 0.5) * row,
         )
     };
     d.click(at(0.0), Modifiers::NONE);
@@ -563,7 +766,7 @@ fn problems_are_drawn_and_explained() {
     let mut point = |line: f32, column: f32| {
         let at = pos2(
             GAP + (6.0 + column + 0.5) * letter,
-            34.0 + (line + 0.5) * row,
+            PAGE + (line + 0.5) * row,
         );
         show(&mut d, vec![Event::PointerMoved(at)]);
         // The pointer has to rest for a moment first.
@@ -662,14 +865,25 @@ fn deleting_asks_first_and_keeps_unsaved_text() {
 #[test]
 fn the_file_list_has_a_menu() {
     let mut d = Driver::new("menu", &[("a.txt", "a")]);
-    d.right_click(pos2(60.0, 50.0));
+    let file = d.in_terminal("a.txt");
+    d.right_click(file);
     assert!(
         d.drawn.contains("Rename…") && d.drawn.contains("New file…"),
         "{}",
         d.drawn
     );
+    let outlined = |d: &Driver| {
+        let color = crate::theme::STORM.focus();
+        let mut shapes = d.shapes.iter();
+        shapes.any(|shape| {
+            matches!(shape, egui::Shape::Rect(it)
+                if it.stroke.color == color && it.rect.contains(file))
+        })
+    };
+    assert!(outlined(&d), "it shows which file the menu is about");
     d.key(Modifiers::NONE, Key::Escape);
     d.step(vec![]);
+    assert!(!outlined(&d));
     d.right_click(pos2(60.0, 500.0));
     assert!(d.drawn.contains("New folder…"), "{}", d.drawn);
     assert!(
@@ -781,7 +995,7 @@ fn real_rust_analyzer_answers_questions() {
     });
     let place = pos2(
         GAP + (6.0 + column as f32 + 0.5) * letter,
-        34.0 + (line as f32 + 0.5) * row,
+        PAGE + (line as f32 + 0.5) * row,
     );
     d.step(vec![Event::PointerMoved(place)]);
     d.wait("hover", &|d| d.drawn.contains("four"));
@@ -1704,7 +1918,7 @@ impl Driver {
         let (letter, height) = self.cell();
         pos2(
             GAP + (6.0 + column) * letter + 1.0,
-            34.0 + (row + 0.5) * height,
+            PAGE + (row + 0.5) * height,
         )
     }
 
@@ -1866,7 +2080,7 @@ fn two_files_side_by_side() {
     assert!(d.drawn.contains("aaa") && d.drawn.contains("bbb"));
     // b is on the left, a on the right. One click both goes there and puts the cursor.
     let (letter, row) = d.cell();
-    let right = pos2(500.0 + 8.0 * letter, 34.0 + 24.0 + 0.5 * row);
+    let right = pos2(500.0 + 8.0 * letter, PAGE + sides::TITLE + 0.5 * row);
     d.click(right, Modifiers::NONE);
     d.step(vec![]);
     assert_eq!(d.app.tab().unwrap().title(), "a.txt");
@@ -2094,6 +2308,129 @@ fn changing_settings_and_shortcuts() {
     assert_eq!(d.on_disk("a.txt"), "a\tb");
     d.key(CTRL, Key::J);
     assert_eq!(d.on_disk("a.txt"), "xa\tb");
+}
+
+#[test]
+fn settings_change_with_clicks() {
+    let mut d = Driver::new("options", &[("a.txt", "a")]);
+    d.open("a.txt");
+    d.run(Command::Settings);
+    d.step(vec![]);
+    let switches = d.places(vec2(36.0, 20.0));
+    assert_eq!(switches.len(), 3);
+    let see_through = d.app.settings.see_through;
+    d.click(switches[0], Modifiers::NONE);
+    d.click(switches[1], Modifiers::NONE);
+    assert!(d.app.settings.see_through != see_through && d.app.settings.wrap);
+    let tidy = d.app.format_on_save;
+    d.click(switches[2], Modifiers::NONE);
+    assert!(d.app.format_on_save != tidy);
+
+    d.choose("8");
+    assert_eq!(d.app.settings.tab_width, 8);
+    d.choose("4");
+    assert_eq!(d.app.settings.tab_width, 4);
+    d.choose("Light");
+    assert!(d.app.light);
+    d.choose("Dark");
+    assert!(!d.app.light);
+
+    d.choose("Automatic");
+    d.choose("JetBrains Mono");
+    assert_eq!(d.app.settings.font.as_deref(), Some("JetBrains Mono"));
+    assert!(d.app.options.is_some(), "only the list closes");
+    let size = d.app.size;
+    let (minus, plus) = {
+        let buttons = d.places(crate::widgets::ICON_BUTTON);
+        let small = buttons.iter().filter(|at| at.y > switches[0].y);
+        let small: Vec<Pos2> = small.copied().collect();
+        (small[0], small[1])
+    };
+    d.click(plus, Modifiers::NONE);
+    assert_eq!(d.app.size, size + 1.0);
+    d.click(minus, Modifiers::NONE);
+    assert_eq!(d.app.size, size);
+    d.choose("Done");
+    assert!(d.app.options.is_none());
+}
+
+#[test]
+fn the_sidebar_and_the_list_of_files_change_with_clicks() {
+    let mut d = Driver::new("switch", &[("a.txt", "a")]);
+    d.open("a.txt");
+    for (name, side) in [
+        ("Git", Sidebar::Git),
+        ("Search", Sidebar::Search),
+        ("Problems", Sidebar::Problems),
+        ("Files", Sidebar::Files),
+    ] {
+        let part = crate::widgets::part("sidebar", name);
+        let place = d.ctx.read_response(part).unwrap().rect;
+        d.click(place.center(), Modifiers::NONE);
+        d.step(vec![]);
+        assert!(d.app.sidebar == Some(side) && d.drawn.contains(name));
+    }
+    let header = d.places(crate::widgets::ICON_BUTTON);
+    assert_eq!(header.len(), 2, "a new file, and away with the sidebar");
+    d.click(header[0], Modifiers::NONE);
+    d.step(vec![]);
+    assert!(d.app.naming.is_some());
+    d.key(Modifiers::NONE, Key::Escape);
+    d.click(header[1], Modifiers::NONE);
+    d.step(vec![]);
+    assert!(d.app.sidebar.is_none());
+    let show = d.places(crate::widgets::ICON_BUTTON);
+    d.click(show[0], Modifiers::NONE);
+    assert!(d.app.sidebar.is_some());
+
+    d.run(Command::FindFile);
+    d.step(vec![]);
+    d.choose(">  Commands");
+    assert_eq!(d.app.picker.as_ref().unwrap().query, ">");
+    d.type_text("undo");
+    d.choose("@  Names");
+    assert_eq!(d.app.picker.as_ref().unwrap().query, "@undo");
+    d.choose("Files");
+    assert_eq!(d.app.picker.as_ref().unwrap().query, "undo");
+}
+
+#[test]
+fn a_hint_goes_away_while_typing() {
+    let mut d = Driver::new("hints", &[("a.txt", "a")]);
+    d.open("a.txt");
+    let hint = "Claude, in a panel";
+    let button = d.in_terminal("Agent");
+    let rest = |d: &mut Driver| (0..60).for_each(|_| d.step(vec![]));
+    d.step(vec![Event::PointerMoved(button)]);
+    rest(&mut d);
+    assert!(d.drawn.contains(hint), "{}", d.drawn);
+    d.type_text("x");
+    assert!(d.text() == "xa" && !d.drawn.contains(hint));
+    rest(&mut d);
+    assert!(!d.drawn.contains(hint), "the pointer still rests there");
+    d.step(vec![Event::PointerMoved(button + vec2(2.0, 0.0))]);
+    rest(&mut d);
+    assert!(d.drawn.contains(hint));
+}
+
+#[test]
+fn the_active_tab_stays_in_view() {
+    let names: Vec<String> = (0..5).map(|n| format!("a_long_name_{n}.txt")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "a")).collect();
+    let mut d = Driver::new("tabs", &files);
+    d.app.sidebar = None;
+    names.iter().for_each(|name| d.open(name));
+    let place = |d: &mut Driver| {
+        // The tabs glide there.
+        (0..40).for_each(|_| d.step(vec![]));
+        let tab = tab_id(d.app.tab().unwrap().id);
+        d.ctx.read_response(tab).unwrap().rect
+    };
+    let before = place(&mut d);
+    assert!(before.right() < SIZE.x, "{before}");
+    d.app.sidebar = Some(Sidebar::Files);
+    let after = place(&mut d);
+    assert!(after.left() > 250.0 && after.right() < SIZE.x, "{after}");
 }
 
 #[cfg(windows)]
@@ -2649,6 +2986,73 @@ fn the_agent_is_off_until_it_is_turned_on() {
         "{sent}"
     );
     assert!(d.app.agent.words.is_empty());
+}
+
+#[test]
+fn words_in_the_chat_can_be_copied() {
+    let mut d = Driver::new("agent-copy", &[("a.txt", "one\ntwo\n")]);
+    d.open("a.txt");
+    let answer = "Some useful words\n```\nlet a = 1;\n```\nDone";
+    let _claude = d.ask_claude("Hello", vec![reply(&[Says(answer)], "end_turn")]);
+    d.app.toggle_agent();
+    d.app.toggle_agent();
+    d.claude_is_done();
+    d.app.focus_editor = true;
+    d.step(vec![]);
+    let select = |d: &mut Driver, word: &str| {
+        let at = d.in_terminal(word) + vec2(12.0, 0.0);
+        d.pause();
+        d.click(at, Modifiers::NONE);
+        d.click(at, Modifiers::NONE);
+        d.step(vec![]);
+        at
+    };
+
+    // The file keeps the keyboard, but it isn't the one that is copied.
+    let at = select(&mut d, "useful");
+    d.step(vec![Event::Copy]);
+    assert_eq!(d.clipboard, "useful");
+    d.clipboard.clear();
+    d.step(vec![Event::Cut]);
+    assert_eq!(
+        (d.clipboard.as_str(), d.text().as_str()),
+        ("useful", "one\ntwo\n")
+    );
+
+    // The menu has the words that are selected, and also everything.
+    d.clipboard.clear();
+    d.right_click(at);
+    assert!(d.drawn.contains("Copy the whole answer"), "{}", d.drawn);
+    d.choose("Copy");
+    assert_eq!(d.clipboard, "useful");
+    d.right_click(at);
+    assert!(!d.drawn.contains("Copy\n"), "nothing is selected any more");
+    d.choose("Copy the whole answer");
+    assert_eq!(d.clipboard.replace('\r', ""), answer);
+
+    // Code has a button for it.
+    let code = d.in_terminal("let a = 1;");
+    d.step(vec![Event::PointerMoved(code)]);
+    d.step(vec![]);
+    let button = d.ctx.viewport(|viewport| {
+        let widgets = viewport.prev_pass.widgets.layers();
+        let all = widgets.flat_map(|(_, widgets)| widgets.iter());
+        let small = all.filter(|it| it.rect.size() == vec2(24.0, 22.0));
+        small.map(|it| it.rect.center()).next().unwrap()
+    });
+    d.click(button, Modifiers::NONE);
+    assert_eq!(d.clipboard, "let a = 1;");
+
+    // Whatever was used last is what gets copied.
+    select(&mut d, "useful");
+    d.type_text("x");
+    d.step(vec![Event::Copy]);
+    assert_eq!(d.clipboard.trim_end(), "xone");
+    select(&mut d, "useful");
+    let two = d.app.tab().unwrap().caret.unwrap().center();
+    d.click(two, Modifiers::NONE);
+    d.step(vec![Event::Copy]);
+    assert_eq!(d.clipboard.trim_end(), "xone");
 }
 
 #[test]

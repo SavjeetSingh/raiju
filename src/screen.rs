@@ -23,6 +23,7 @@ use eframe::egui::{
 use regex::Regex;
 
 use crate::{
+    clipboard, menus,
     terminal::{Size, Terminal, key_bytes},
     theme::Theme,
 };
@@ -218,14 +219,18 @@ pub fn show(
     let mut wanted = None;
     let focused = response.has_focus();
     if focused {
+        // While its menu is open, the keys are for that.
+        let typing = !response.context_menu_opened();
         let filter = EventFilter {
-            tab: true,
-            horizontal_arrows: true,
-            vertical_arrows: true,
-            escape: true,
+            tab: typing,
+            horizontal_arrows: typing,
+            vertical_arrows: typing,
+            escape: typing,
         };
         ui.memory_mut(|memory| memory.set_focus_lock_filter(terminal_id(), filter));
-        wanted = keyboard(ui, terminal);
+        if typing {
+            wanted = keyboard(ui, terminal);
+        }
     }
     if focused != terminal.view.had_focus {
         terminal.view.had_focus = focused;
@@ -233,7 +238,7 @@ pub fn show(
             terminal.send(if focused { "\x1b[I" } else { "\x1b[O" });
         }
     }
-    let link = mouse(ui, terminal, &response, &grid, folders);
+    let link = mouse(ui, terminal, &response, &grid, folders, theme);
     paint(ui, terminal, theme, &grid, &font, focused);
     if let Some((row, columns, target)) = link {
         let under = grid.rect(row, columns);
@@ -256,7 +261,13 @@ pub fn show(
 
 fn keyboard(ui: &mut Ui, terminal: &mut Terminal) -> Option<Wanted> {
     let (events, held) = ui.input(|input| (input.events.clone(), input.modifiers));
+    let words = clipboard::words_selected(ui.ctx());
     for event in events {
+        match event {
+            Event::Copy | Event::Cut if words => continue,
+            Event::Text(_) | Event::Paste(_) if words => clipboard::unselect_words(ui.ctx()),
+            _ => {}
+        }
         if terminal.ended.is_some() {
             if matches!(
                 event,
@@ -312,13 +323,14 @@ fn mouse(
     response: &Response,
     grid: &Grid,
     folders: &[PathBuf],
+    theme: &Theme,
 ) -> Option<(usize, Range<usize>, Link)> {
     let mode = terminal.mode();
     let held = ui.input(|input| input.modifiers);
     // Full-screen programs can ask for the mouse. Shift takes it back.
     let reports = mode.intersects(TermMode::MOUSE_MODE) && !held.shift;
     if !reports {
-        menu(response, terminal);
+        menu(response, terminal, theme);
     }
     let pointer = ui.input(|input| input.pointer.interact_pos())?;
     let over = response.contains_pointer();
@@ -396,24 +408,21 @@ fn mouse(
     None
 }
 
-fn menu(response: &Response, terminal: &mut Terminal) {
-    response.context_menu(|ui| {
+fn menu(response: &Response, terminal: &mut Terminal, theme: &Theme) {
+    menus::menu(response, theme, |ui| {
         let selected = terminal.selected_text();
-        let copy = ui.add_enabled(selected.is_some(), egui::Button::new("Copy"));
-        if copy.clicked() {
+        if menus::row_if(ui, selected.is_some(), "Copy", "Ctrl+C", theme) {
+            response.request_focus();
             ui.ctx().copy_text(selected.unwrap_or_default());
-            ui.close();
         }
-        if ui.button("Paste").clicked() {
+        if menus::row(ui, "Paste", "Ctrl+V", theme) {
             response.request_focus();
             ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
-            ui.close();
         }
         ui.separator();
-        if ui.button("Clear").clicked() {
+        if menus::row(ui, "Clear", "", theme) {
             response.request_focus();
             terminal.clear();
-            ui.close();
         }
     });
 }

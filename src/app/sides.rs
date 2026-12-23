@@ -1,16 +1,19 @@
 //! Two files side by side. The active one has the keyboard, and commands are for that one.
 
 use eframe::egui::{
-    Align2, CentralPanel, FontId, Frame, Id, Panel, Sense, Stroke, UiBuilder, vec2,
+    Align2, CentralPanel, Frame, Id, Margin, Panel, Rect, Sense, Stroke, UiBuilder, vec2,
 };
 
 use super::*;
 use crate::{
-    panels::draw_cross,
+    icons, menus,
+    panels::{GAP, page},
     view::{self, Look},
+    widgets::{self, MEDIUM},
 };
 
-const TITLE: f32 = 24.0;
+/// How high the name above a file is.
+pub(super) const TITLE: f32 = 34.0;
 
 /// What the side that isn't active shows.
 pub struct Beside {
@@ -126,14 +129,19 @@ impl App {
             .resizable(true)
             .default_size((width / 2.0).floor())
             .size_range(140.0..=most)
-            .frame(frame)
+            .show_separator_line(false)
+            .frame(frame.inner_margin(Margin {
+                left: GAP as i8,
+                ..Margin::ZERO
+            }))
             .show(ui, |ui| self.one_side(ui, right, true, theme));
         CentralPanel::default()
             .frame(frame)
             .show(ui, |ui| self.one_side(ui, left, false, theme));
         // Pressing on the other side makes it the active one. The press itself has already
         // put the cursor in the right place.
-        let pressed = ui.input(|input| input.pointer.primary_pressed());
+        let pressed =
+            ui.input(|input| input.pointer.primary_pressed() || input.pointer.secondary_pressed());
         let id = editor_id(self.beside.as_ref().is_some_and(|it| !it.right_active));
         let there = ui.ctx().read_response(id);
         if pressed && there.is_some_and(|response| response.contains_pointer()) {
@@ -143,26 +151,32 @@ impl App {
 
     /// A side with a title, as the tabs don't tell which file is where.
     fn one_side(&mut self, ui: &mut Ui, index: usize, right: bool, theme: &Theme) {
-        let size = vec2(ui.available_width(), TITLE);
         ui.spacing_mut().item_spacing.y = 0.0;
+        page(ui.painter(), ui.available_rect_before_wrap(), theme);
+        let size = vec2(ui.available_width(), TITLE);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let active = index == self.active;
+        let name = self.tabs[index].title();
+        let painter = ui.painter();
+        let (icon, color) = icons::of_file(&name);
+        let color = theme.ansi[color].gamma_multiply(if active { 1.0 } else { 0.7 });
+        icon.paint(painter, rect.left_center() + vec2(20.0, 0.0), 15.0, color);
         let color = if active { theme.text } else { theme.dim };
-        ui.painter().text(
-            rect.left_center() + vec2(14.0, 0.0),
-            Align2::LEFT_CENTER,
-            self.tabs[index].title(),
-            FontId::proportional(12.5),
-            color,
-        );
-        let line = Stroke::new(1.0, if active { theme.accent } else { theme.border });
-        ui.painter()
-            .hline(rect.x_range(), rect.bottom() - 0.5, line);
-        let cross =
-            egui::Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(18.0, 18.0));
+        let at = rect.left_center() + vec2(34.0, 0.0);
+        let look = widgets::Look(13.0, MEDIUM, color);
+        let room = rect.width() - 70.0;
+        widgets::write_in(painter, at, Align2::LEFT_CENTER, &name, look, room);
+        let line = Stroke::new(1.0, theme.line);
+        painter.hline(rect.x_range(), rect.bottom() - 0.5, line);
+        if active {
+            // Commands and typing are for this side.
+            let line = Stroke::new(1.5, theme.accent);
+            painter.hline(at.x..=at.x + 22.0, rect.bottom() - 1.0, line);
+        }
+        let cross = Rect::from_center_size(rect.right_center() - vec2(19.0, 0.0), vec2(20.0, 20.0));
         let over = response.interact_pointer_pos().or(response.hover_pos());
         let on_cross = over.is_some_and(|at| cross.contains(at));
-        draw_cross(ui, cross, theme, on_cross);
+        widgets::cross(painter, cross, on_cross, theme);
         let clicked = response.clicked();
         let area = ui.available_rect_before_wrap();
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
@@ -195,9 +209,15 @@ impl App {
             theme,
             size: self.size,
             wrap: self.settings.wrap,
+            has_page: self.beside.is_some(),
         };
-        if let Some(tab) = self.tabs.get_mut(index) {
-            view::show(ui, tab, &look);
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        let response = view::show(ui, tab, &look);
+        if let Some(command) = menus::for_text(&response, theme) {
+            let ctx = ui.ctx().clone();
+            self.run(command, &ctx);
         }
     }
 }

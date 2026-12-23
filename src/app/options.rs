@@ -1,9 +1,15 @@
 //! The settings window.
 
-use eframe::egui::{Id, KeyboardShortcut, RichText, ScrollArea, TextEdit, vec2};
+use eframe::egui::{
+    Align, Align2, Frame, Id, KeyboardShortcut, Layout, RichText, ScrollArea, Sense, TextEdit, vec2,
+};
 
 use super::*;
-use crate::{document::set_tab_width, glass};
+use crate::{
+    document::set_tab_width,
+    glass, icons, menus,
+    widgets::{self, WithHint, choice, hint, icon_button, main_button, switch},
+};
 
 /// The settings window while it is open.
 #[derive(Default)]
@@ -109,99 +115,130 @@ impl App {
         let room = ctx.content_rect();
         let recording = options.recording.is_some();
         let modal = glass::modal(Id::unique("settings"), &ctx, theme, |ui| {
-            ui.set_width(560.0f32.min(room.width() - 60.0));
-            ui.label(RichText::new("Settings").size(16.0).strong());
+            ui.set_width(580.0f32.min(room.width() - 60.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.horizontal(|ui| {
+                ui.label(widgets::title("Settings", theme));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = icon_button(ui, icons::CROSS, "Close (Esc)", false, theme).clicked();
+                });
+            });
             ui.add_space(10.0);
-            let heading = |ui: &mut Ui, text: &str| {
-                ui.label(RichText::new(text).color(theme.dim));
-            };
-            heading(ui, "Look");
-            ui.horizontal_wrapped(|ui| {
-                for (light, name) in [(false, "Dark"), (true, "Light")] {
-                    if ui.selectable_label(self.light == light, name).clicked()
-                        && self.light != light
-                    {
+            // In a low window, all of it scrolls.
+            let most = room.height() - 170.0;
+            ScrollArea::vertical()
+                .id_salt("settings")
+                .max_height(most)
+                .min_scrolled_height(most)
+                .show(ui, |ui| {
+                    let mut light = self.light;
+                    option(ui, "Colours", "", theme, |ui| {
+                        choice(ui, &mut light, &[(false, "Dark"), (true, "Light")], theme);
+                    });
+                    if light != self.light {
                         run = Some(Command::ToggleTheme);
                     }
-                }
-                ui.separator();
-                let hint = "Shows the blurred desktop behind Raiju. Needs Windows 11, with \
-                                its own transparency effects on.";
-                ui.checkbox(&mut settings.see_through, "See-through window")
-                    .on_hover_text(hint);
-                ui.separator();
-                if ui.button("Smaller text").clicked() {
-                    run = Some(Command::ZoomOut);
-                }
-                ui.label(format!("{}", self.size));
-                if ui.button("Bigger text").clicked() {
-                    run = Some(Command::ZoomIn);
-                }
-            });
-            ui.add_space(6.0);
-            heading(ui, "Font");
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut settings.font, None, "Automatic");
-                for name in &options.fonts {
-                    ui.selectable_value(&mut settings.font, Some((*name).into()), *name);
-                }
-            });
-            ui.add_space(6.0);
-            heading(ui, "Tab size");
-            ui.horizontal_wrapped(|ui| {
-                for width in [2, 4, 8] {
-                    ui.selectable_value(&mut settings.tab_width, width, width.to_string());
-                }
-                let hint = "Also how far new files are indented. Other files keep their own.";
-                ui.label(RichText::new(hint).small().color(theme.dim));
-            });
-            ui.add_space(6.0);
-            ui.checkbox(&mut settings.wrap, "Continue long lines on the next row");
-            ui.checkbox(
-                &mut self.format_on_save,
-                "Tidy the code on save, when code help is on",
-            );
-            ui.add_space(8.0);
-            heading(ui, "Keyboard shortcuts");
-            let (note, color) = match (&options.note, recording) {
-                (Some((text, true)), _) => (text.as_str(), theme.error),
-                (_, true) => (
-                    "Press the new keys, or Esc to keep the old ones",
-                    theme.accent,
-                ),
-                (Some((text, false)), _) => (text.as_str(), theme.accent),
-                _ => ("Click on the keys of a command to change them", theme.dim),
-            };
-            ui.label(RichText::new(note).small().color(color));
-            ui.add(
-                TextEdit::singleline(&mut options.filter)
-                    .hint_text("Find a command")
-                    .margin(vec2(8.0, 5.0))
-                    .desired_width(f32::INFINITY),
-            );
-            let names: Vec<&str> = commands::COMMANDS.iter().map(|entry| entry.name).collect();
-            let found = workspace::fuzzy_find(&options.filter, &names, names.len());
-            let tallest = (room.height() - 480.0).clamp(80.0, 300.0);
-            ScrollArea::vertical()
-                .max_height(tallest)
-                .min_scrolled_height(tallest)
-                .show_rows(ui, 24.0, found.len(), |ui, shown| {
-                    for index in &found[shown] {
-                        let entry = &commands::COMMANDS[*index];
-                        shortcut_row(ui, entry, &mut options, &mut settings, theme);
-                    }
+                    let about = "Shows the blurred desktop behind Raiju. Needs Windows 11, with its own \
+                                 transparency effects on.";
+                    option(ui, "See-through window", about, theme, |ui| {
+                        switch(ui, &mut settings.see_through, theme);
+                    });
+                    option(ui, "Text size", "", theme, |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let bigger = hint("Bigger", Command::ZoomIn);
+                        if icon_button(ui, icons::PLUS, &bigger, false, theme).clicked() {
+                            run = Some(Command::ZoomIn);
+                        }
+                        let (place, _) = ui.allocate_exact_size(vec2(30.0, 20.0), Sense::hover());
+                        let look = widgets::Look(13.0, widgets::NORMAL, theme.text);
+                        let size = self.size.to_string();
+                        widgets::write(ui.painter(), place.center(), Align2::CENTER_CENTER, &size, look);
+                        let smaller = hint("Smaller", Command::ZoomOut);
+                        if icon_button(ui, icons::MINUS, &smaller, false, theme).clicked() {
+                            run = Some(Command::ZoomOut);
+                        }
+                    });
+                    option(ui, "Font", "", theme, |ui| {
+                        ui.set_max_width(210.0);
+                        let name = settings.font.as_deref().unwrap_or("Automatic");
+                        let button = widgets::dropdown(ui, None, name, theme);
+                        menus::list(&button, theme, |ui| {
+                            let current = settings.font.clone();
+                            if menus::choice(ui, "Automatic", current.is_none(), theme) {
+                                settings.font = None;
+                            }
+                            for name in &options.fonts {
+                                let is_current = current.as_deref() == Some(*name);
+                                if menus::choice(ui, name, is_current, theme) {
+                                    settings.font = Some((*name).into());
+                                }
+                            }
+                        });
+                    });
+                    let about = "Also how far new files are indented. Other files keep their own.";
+                    option(ui, "Tab size", about, theme, |ui| {
+                        let sizes = [(2, "2"), (4, "4"), (8, "8")];
+                        choice(ui, &mut settings.tab_width, &sizes, theme);
+                    });
+                    option(ui, "Continue long lines on the next row", "", theme, |ui| {
+                        switch(ui, &mut settings.wrap, theme);
+                    });
+                    let about = "Works when code help is on.";
+                    option(ui, "Tidy the code on save", about, theme, |ui| {
+                        switch(ui, &mut self.format_on_save, theme);
+                    });
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        ui.label(widgets::heading("Keyboard shortcuts", theme));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let input = TextEdit::singleline(&mut options.filter)
+                                .hint_text("Find a command")
+                                .desired_width(210.0);
+                            menus::search_box(ui, "options_filter", input, theme);
+                        });
+                    });
+                    let (note, color) = match (&options.note, recording) {
+                        (Some((text, true)), _) => (text.as_str(), theme.error),
+                        (_, true) => (
+                            "Press the new keys, or Esc to keep the old ones",
+                            theme.accent,
+                        ),
+                        (Some((text, false)), _) => (text.as_str(), theme.accent),
+                        _ => ("Click on the keys of a command to change them", theme.dim),
+                    };
+                    ui.label(RichText::new(note).small().color(color));
+                    ui.add_space(6.0);
+                    let names: Vec<&str> = commands::COMMANDS.iter().map(|entry| entry.name).collect();
+                    let found = workspace::fuzzy_find(&options.filter, &names, names.len());
+                    let tallest = (room.height() - 556.0).clamp(80.0, 300.0);
+                    Frame::new()
+                        .fill(theme.well)
+                        .corner_radius(10)
+                        .inner_margin(4)
+                        .show(ui, |ui| {
+                            ScrollArea::vertical()
+                                .max_height(tallest)
+                                .min_scrolled_height(tallest)
+                                .auto_shrink(false)
+                                .show_rows(ui, SHORTCUT, found.len(), |ui, shown| {
+                                    for index in &found[shown] {
+                                        let entry = &commands::COMMANDS[*index];
+                                        shortcut_row(ui, entry, &mut options, &mut settings, theme);
+                                    }
+                                });
+                        });
                 });
-            ui.add_space(10.0);
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if ui.button("Done").clicked() {
-                    close = true;
-                }
                 let changed = !settings.keys.is_empty();
                 let reset = egui::Button::new("Reset all shortcuts");
                 if ui.add_enabled(changed, reset).clicked() {
                     settings.keys.clear();
                     options.note = Some(("All shortcuts are back to normal".into(), false));
                 }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close |= ui.add(main_button("Done", theme.accent, theme)).clicked();
+                });
             });
         });
         // While keys are recorded, Escape only ends that.
@@ -220,6 +257,36 @@ impl App {
     }
 }
 
+/// How high the row of a command is.
+const SHORTCUT: f32 = 30.0;
+
+/// A row with the name of a setting, and what changes it at the right.
+fn option(ui: &mut Ui, name: &str, about: &str, theme: &Theme, add: impl FnOnce(&mut Ui)) {
+    let size = vec2(
+        ui.available_width(),
+        if about.is_empty() { 38.0 } else { 46.0 },
+    );
+    let (place, _) = ui.allocate_exact_size(size, Sense::hover());
+    let line = egui::Stroke::new(1.0, theme.line);
+    ui.painter().hline(place.x_range(), place.top() + 0.5, line);
+    let builder = egui::UiBuilder::new()
+        .max_rect(place)
+        .layout(Layout::right_to_left(Align::Center));
+    let left = ui.scope_builder(builder, |ui| {
+        add(ui);
+        ui.min_rect().left()
+    });
+    let look = widgets::Look(13.0, widgets::NORMAL, theme.text);
+    let up = if about.is_empty() { 0.0 } else { 8.5 };
+    let at = place.left_center();
+    let above = at - vec2(0.0, up);
+    widgets::write(ui.painter(), above, Align2::LEFT_CENTER, name, look);
+    let look = widgets::Look(11.5, widgets::NORMAL, theme.dim);
+    let below = at + vec2(0.0, up);
+    let room = left.inner - at.x - 16.0;
+    widgets::write_in(ui.painter(), below, Align2::LEFT_CENTER, about, look, room);
+}
+
 fn shortcut_row(
     ui: &mut Ui,
     entry: &'static commands::Entry,
@@ -227,23 +294,18 @@ fn shortcut_row(
     settings: &mut Settings,
     theme: &Theme,
 ) {
-    ui.horizontal(|ui| {
-        ui.set_height(20.0);
-        let waiting = options.recording == Some(entry.command);
-        let keys = commands::keys_text(entry);
-        let (text, color) = match (waiting, keys.is_empty()) {
-            (true, _) => ("Press keys…", theme.accent),
-            (false, true) => ("None", theme.faint),
-            (false, false) => (keys.as_str(), theme.text),
-        };
-        let button = egui::Button::new(RichText::new(text).color(color));
-        if ui.add_sized(vec2(140.0, 20.0), button).clicked() {
-            options.recording = (!waiting).then_some(entry.command);
-            options.note = None;
-        }
-        if settings.keys.contains_key(&format!("{:?}", entry.command))
-            && ui.small_button("Reset").clicked()
-        {
+    let size = vec2(ui.available_width(), SHORTCUT);
+    let (row, response) = ui.allocate_exact_size(size, Sense::click());
+    let waiting = options.recording == Some(entry.command);
+    if waiting || response.hovered() {
+        ui.painter().rect_filled(row, 7.0, theme.current_line);
+    }
+    let own = settings.keys.contains_key(&format!("{:?}", entry.command));
+    let mut left = row.right() - 10.0;
+    if own {
+        let place =
+            egui::Rect::from_center_size(row.right_center() - vec2(34.0, 0.0), vec2(52.0, 22.0));
+        if ui.put(place, egui::Button::new("Reset").small()).clicked() {
             settings.keys.remove(&format!("{:?}", entry.command));
             // Another command may have these keys by now.
             for keys in entry.keys {
@@ -253,8 +315,28 @@ fn shortcut_row(
                 }
             }
         }
-        ui.label(entry.name);
-    });
+        left = place.left() - 10.0;
+    }
+    let painter = ui.painter();
+    let keys = commands::keys_text(entry);
+    let end = egui::pos2(left, row.center().y);
+    let quiet = |color| widgets::Look(12.0, widgets::NORMAL, color);
+    if waiting {
+        let look = quiet(theme.accent);
+        widgets::write(painter, end, Align2::RIGHT_CENTER, "Press keys…", look);
+    } else if keys.is_empty() {
+        let look = quiet(theme.faint);
+        widgets::write(painter, end, Align2::RIGHT_CENTER, "None", look);
+    } else {
+        widgets::keycaps(painter, end, &keys, theme);
+    }
+    let look = widgets::Look(13.0, widgets::NORMAL, theme.text);
+    let at = row.left_center() + vec2(10.0, 0.0);
+    widgets::write(painter, at, Align2::LEFT_CENTER, entry.name, look);
+    if response.with_hint("Click to change the keys").clicked() {
+        options.recording = (!waiting).then_some(entry.command);
+        options.note = None;
+    }
 }
 
 /// Keys that typing needs can't be used for a command.

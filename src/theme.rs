@@ -19,14 +19,21 @@ pub struct Theme {
     pub page: Color32,
     /// Where something is typed, or code is shown.
     pub well: Color32,
+    /// Behind words side by side of which one is chosen, and then that one. Tabs and buttons
+    /// have the colour of the second.
+    pub track: Color32,
+    pub chosen: Color32,
     /// Menus and hints.
     pub menu: Color32,
     /// What `glass.rs` is coloured with: red, green, blue and how solid it is.
     pub pane_glass: [f32; 4],
     pub popup_glass: [f32; 4],
-    /// These three lie on glass, so they only make it lighter or darker.
+    /// These four lie on glass, so they only make it lighter or darker. First what the
+    /// pointer is on, then what is pressed.
     pub raised: Color32,
     pub border: Color32,
+    /// Thin lines around things and between them.
+    pub line: Color32,
     pub current_line: Color32,
     pub text: Color32,
     pub dim: Color32,
@@ -75,109 +82,116 @@ const fn sheer(hex: u32, part: u8) -> Color32 {
     Color32::from_rgba_premultiplied(less(r, part), less(g, part), less(b, part), part)
 }
 
-/// Smoked glass. Amber is only for the cursor and for what matters most.
+/// Dark glass with a little blue in it, like the sky before a storm. Amber is only for the
+/// cursor and for what matters most.
 pub static STORM: Theme = Theme {
     dark: true,
-    panel: rgb(0x17181c),
-    calm: sheer(0x0c0d12, 0x58),
-    page: sheer(0x0e0f13, 0x94),
-    well: shade(0x48),
-    menu: sheer(0x2a2b31, 0xf6),
-    pane_glass: [0.55, 0.58, 0.68, 0.09],
-    popup_glass: [0.13, 0.135, 0.16, 0.44],
-    raised: light(0x1c),
-    border: light(0x20),
-    current_line: light(0x0d),
-    text: rgb(0xe6e8ec),
-    dim: rgb(0xa3a8b1),
-    faint: rgb(0x70757f),
-    accent: rgb(0xf0bd62),
-    selection: rgb(0x2b4a78),
-    found: rgb(0x3d3726),
-    found_current: rgb(0x6a5626),
-    error: rgb(0xd9737a),
-    warning: rgb(0xc99a55),
-    added: rgb(0x5f9068),
-    changed: rgb(0x5b7fae),
+    panel: rgb(0x191b23),
+    calm: sheer(0x0e1018, 0xa8),
+    page: sheer(0x0d0f15, 0xd6),
+    well: shade(0x4c),
+    track: shade(0x4c),
+    chosen: light(0x1a),
+    menu: sheer(0x23252f, 0xf8),
+    pane_glass: [0.62, 0.66, 0.85, 0.055],
+    popup_glass: [0.092, 0.098, 0.132, 0.74],
+    raised: light(0x1a),
+    border: light(0x28),
+    line: light(0x16),
+    current_line: light(0x0c),
+    text: rgb(0xe7e9ef),
+    dim: rgb(0xa0a4b0),
+    faint: rgb(0x696f7c),
+    accent: rgb(0xf4c063),
+    selection: rgb(0x2f4474),
+    found: rgb(0x453c22),
+    found_current: rgb(0x7a6127),
+    error: rgb(0xeb7e80),
+    warning: rgb(0xe8ae63),
+    added: rgb(0x72b781),
+    changed: rgb(0x79a0d9),
     ansi: [
-        rgb(0x2a2d33),
-        rgb(0xd9737a),
-        rgb(0x93ad84),
-        rgb(0xd3ab62),
-        rgb(0x84a3d0),
-        rgb(0xaa97c6),
-        rgb(0x7fb0b0),
-        rgb(0xc3c7cd),
-        rgb(0x6d727b),
-        rgb(0xe8949a),
-        rgb(0xadc59f),
-        rgb(0xe5c486),
-        rgb(0xa6bfe4),
-        rgb(0xc4b4dc),
-        rgb(0x9ecaca),
-        rgb(0xeef0f2),
+        rgb(0x2a2d37),
+        rgb(0xeb7e80),
+        rgb(0xa3d094),
+        rgb(0xe9c077),
+        rgb(0x8fb3f5),
+        rgb(0xc99edd),
+        rgb(0x77cfcf),
+        rgb(0xc9ccd6),
+        rgb(0x757b8a),
+        rgb(0xf89999),
+        rgb(0xb8e3a9),
+        rgb(0xf6d78c),
+        rgb(0xb3cafc),
+        rgb(0xddbced),
+        rgb(0x9de3e2),
+        rgb(0xf2f3f7),
     ],
-    comment: rgb(0x868b96),
-    string: rgb(0x9db08a),
-    number: rgb(0xcfa27c),
-    keyword: rgb(0x8fa9d6),
-    kind: rgb(0x8bb5b4),
-    function: rgb(0xe4e1d6),
-    attribute: rgb(0xb3a27f),
-    punctuation: rgb(0x8d929b),
+    comment: rgb(0x7f8698),
+    string: rgb(0xa3d094),
+    number: rgb(0xeab07d),
+    keyword: rgb(0x9fadf6),
+    kind: rgb(0x77cfcf),
+    function: rgb(0xecdfbe),
+    attribute: rgb(0xc4ae82),
+    punctuation: rgb(0x989eae),
 };
 
-/// The same restraint on white paper.
+/// The same on white paper.
 pub static DAYLIGHT: Theme = Theme {
     dark: false,
-    panel: rgb(0xf0f1f4),
-    calm: sheer(0xffffff, 0x98),
-    page: sheer(0xffffff, 0xcc),
-    well: sheer(0xffffff, 0xa0),
-    menu: sheer(0xfbfbfd, 0xf8),
-    pane_glass: [1.0, 1.0, 1.0, 0.42],
-    popup_glass: [0.98, 0.98, 1.0, 0.54],
-    raised: shade(0x14),
-    border: shade(0x1c),
-    current_line: shade(0x0a),
-    text: rgb(0x24262b),
-    dim: rgb(0x63676f),
-    faint: rgb(0xa8abb2),
-    accent: rgb(0x8f6212),
-    selection: rgb(0xcfdef2),
-    found: rgb(0xf6ebc8),
-    found_current: rgb(0xecd07c),
-    error: rgb(0xb3363f),
-    warning: rgb(0x9a6a12),
-    added: rgb(0x5d9a68),
-    changed: rgb(0x5d86bd),
+    panel: rgb(0xeceef4),
+    calm: sheer(0xf2f4fa, 0xb4),
+    page: sheer(0xffffff, 0xe8),
+    well: sheer(0xffffff, 0xb0),
+    track: shade(0x14),
+    chosen: sheer(0xffffff, 0xf0),
+    menu: sheer(0xfcfcfe, 0xfa),
+    pane_glass: [1.0, 1.0, 1.0, 0.46],
+    popup_glass: [0.982, 0.985, 1.0, 0.76],
+    raised: shade(0x12),
+    border: shade(0x20),
+    line: shade(0x16),
+    current_line: shade(0x09),
+    text: rgb(0x20232a),
+    dim: rgb(0x5f636e),
+    faint: rgb(0x9b9ea7),
+    accent: rgb(0x9d6810),
+    selection: rgb(0xcddcf8),
+    found: rgb(0xf8ecc4),
+    found_current: rgb(0xf0d17a),
+    error: rgb(0xbe2d39),
+    warning: rgb(0xa86b16),
+    added: rgb(0x4a9a5e),
+    changed: rgb(0x5b87c8),
     // "White" is dark here, because programs use it for text.
     ansi: [
-        rgb(0x24262b),
-        rgb(0xb3363f),
-        rgb(0x4a6b35),
-        rgb(0x8f6212),
-        rgb(0x2f5ba0),
-        rgb(0x6d4c9c),
-        rgb(0x246a6c),
-        rgb(0x555960),
-        rgb(0x7d8189),
-        rgb(0x97262f),
-        rgb(0x3b5829),
-        rgb(0x745008),
-        rgb(0x234a88),
-        rgb(0x583b82),
-        rgb(0x1a5658),
-        rgb(0x24262b),
+        rgb(0x20232a),
+        rgb(0xbe2d39),
+        rgb(0x3a6f35),
+        rgb(0x9d6810),
+        rgb(0x2f5cc0),
+        rgb(0x82439d),
+        rgb(0x006e73),
+        rgb(0x555966),
+        rgb(0x7a7f8c),
+        rgb(0x9e1f2c),
+        rgb(0x2c5a28),
+        rgb(0x7c500a),
+        rgb(0x234a9e),
+        rgb(0x6a3482),
+        rgb(0x00575b),
+        rgb(0x20232a),
     ],
-    comment: rgb(0x747880),
-    string: rgb(0x4a6b35),
-    number: rgb(0x97541f),
-    keyword: rgb(0x2f5ba0),
-    kind: rgb(0x246a6c),
-    function: rgb(0x16181c),
-    attribute: rgb(0x776033),
-    punctuation: rgb(0x63676f),
+    comment: rgb(0x6f7482),
+    string: rgb(0x3a6f35),
+    number: rgb(0xa55115),
+    keyword: rgb(0x384db8),
+    kind: rgb(0x006e73),
+    function: rgb(0x4a2e16),
+    attribute: rgb(0x81632f),
+    punctuation: rgb(0x5e636f),
 };
 
 impl Theme {
@@ -195,6 +209,11 @@ impl Theme {
         }
     }
 
+    /// Around whatever the keyboard goes to.
+    pub fn focus(&self) -> Color32 {
+        self.accent.gamma_multiply(0.7)
+    }
+
     pub fn apply(&self, ctx: &egui::Context) {
         let mut visuals = if self.dark {
             Visuals::dark()
@@ -203,7 +222,7 @@ impl Theme {
         };
         visuals.panel_fill = self.panel;
         visuals.window_fill = self.menu;
-        visuals.window_stroke = Stroke::new(1.0, self.border);
+        visuals.window_stroke = Stroke::new(1.0, self.line);
         visuals.extreme_bg_color = self.well;
         visuals.window_corner_radius = CornerRadius::same(12);
         visuals.popup_shadow = egui::Shadow {
@@ -212,11 +231,13 @@ impl Theme {
             spread: 0,
             color: Color32::from_black_alpha(if self.dark { 100 } else { 36 }),
         };
-        visuals.menu_corner_radius = CornerRadius::same(12);
+        // Only hints have this one. Menus are made of glass.
+        visuals.menu_corner_radius = CornerRadius::same(9);
         visuals.override_text_color = Some(self.text);
         visuals.hyperlink_color = self.accent;
         visuals.selection.bg_fill = self.selection;
-        visuals.selection.stroke = Stroke::new(1.0, self.dim);
+        visuals.selection.stroke = Stroke::new(1.0, self.text);
+        visuals.text_cursor.stroke = Stroke::new(1.6, self.accent);
         // Letters are drawn as thin as the font wants. By default they are made bolder.
         visuals.text_options.color_transfer_function = if self.dark {
             egui::epaint::FontColorTransferFunction::Gamma(0.9)
@@ -224,13 +245,14 @@ impl Theme {
             egui::epaint::FontColorTransferFunction::Gamma(0.75)
         };
         let radius = CornerRadius::same(8);
+        let hovered = if self.dark { self.border } else { self.raised };
         let widgets = &mut visuals.widgets;
         for (style, fill, border) in [
-            (&mut widgets.noninteractive, self.panel, self.border),
-            (&mut widgets.inactive, self.raised, self.border),
-            (&mut widgets.hovered, self.border, self.faint),
+            (&mut widgets.noninteractive, self.panel, self.line),
+            (&mut widgets.inactive, self.chosen, self.line),
+            (&mut widgets.hovered, hovered, self.line),
             (&mut widgets.active, self.border, self.faint),
-            (&mut widgets.open, self.raised, self.border),
+            (&mut widgets.open, self.chosen, self.line),
         ] {
             style.bg_fill = fill;
             style.weak_bg_fill = fill;
@@ -257,6 +279,7 @@ impl Theme {
             style.animation_time = 0.0;
             style.spacing.item_spacing = egui::vec2(6.0, 4.0);
             style.spacing.button_padding = egui::vec2(11.0, 4.0);
+            style.spacing.menu_margin = egui::Margin::symmetric(9, 6);
             style.interaction.selectable_labels = false;
             for (name, size) in [
                 (TextStyle::Body, 13.0),
@@ -315,9 +338,10 @@ fn font_data(name: &str) -> Option<FontData> {
 
 /// Puts the blurred desktop behind the window and its title bar, if `see_through`. Returns
 /// whether that worked: Windows 10 and early versions of 11 can't. Then the title bar gets
-/// the solid colour of the window, or on Windows 10 stays as it is.
+/// the solid colour of the window, or on Windows 10 stays as it is. `merged` means that Raiju
+/// draws the title bar.
 #[cfg(windows)]
-pub fn dress_window(window: isize, theme: &Theme, see_through: bool) -> bool {
+pub fn dress_window(window: isize, theme: &Theme, see_through: bool, merged: bool) -> bool {
     use windows_sys::Win32::{
         Graphics::Dwm::{
             DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT,
@@ -338,7 +362,9 @@ pub fn dress_window(window: isize, theme: &Theme, see_through: bool) -> bool {
         DWMSBT_NONE
     };
     let glass = set(DWMWA_SYSTEMBACKDROP_TYPE, kind as u32) && see_through;
-    let size = if glass { -1 } else { 0 };
+    // Windows draws its own buttons wherever the glass of the title bar goes. The rest of the
+    // window doesn't need that, so without a title bar there is none.
+    let size = if glass && !merged { -1 } else { 0 };
     let margins = MARGINS {
         cxLeftWidth: size,
         cxRightWidth: size,
@@ -359,7 +385,7 @@ pub fn dress_window(window: isize, theme: &Theme, see_through: bool) -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn dress_window(_: isize, _: &Theme, _: bool) -> bool {
+pub fn dress_window(_: isize, _: &Theme, _: bool, _: bool) -> bool {
     false
 }
 

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     branches::Branch,
+    clipboard::{self, Clipboard},
     code_help::{CodeHelp, SavedProject, Status},
     commands::{self, Command, works_in_terminal},
     complete::Suggestions,
@@ -272,6 +273,8 @@ pub struct App {
     quitting: bool,
     /// The window whose title bar gets the colours of the theme.
     title_bar: Option<isize>,
+    /// Whether Raiju draws the title bar, with the tabs in it.
+    pub merged: bool,
     /// Whether Windows shows the blurred desktop behind the window right now.
     pub see_through: bool,
     /// Only opened to look at a file, so the project from last time is still the one to
@@ -323,6 +326,7 @@ impl App {
             last_find: String::new(),
             quitting: false,
             title_bar: None,
+            merged: false,
             see_through: false,
             visiting: false,
             focus_editor: true,
@@ -342,6 +346,7 @@ impl App {
             window: session.window,
             maximized: session.maximized,
         };
+        ctx.add_plugin(Clipboard::default());
         app.apply_settings(ctx);
         app.theme().apply(ctx);
         if paths.is_empty() {
@@ -477,12 +482,14 @@ impl App {
 
     pub fn own_title_bar(&mut self, window: Option<isize>) {
         self.title_bar = window;
+        self.merged = window.is_some_and(crate::title_bar::merge);
         self.dress_window();
     }
 
     fn dress_window(&mut self) {
         if let Some(window) = self.title_bar {
-            self.see_through = theme::dress_window(window, self.theme(), self.settings.see_through);
+            let see_through = self.settings.see_through;
+            self.see_through = theme::dress_window(window, self.theme(), see_through, self.merged);
         }
     }
 
@@ -774,6 +781,7 @@ impl App {
     // ---- Commands ----
 
     pub fn run(&mut self, command: Command, ctx: &Context) {
+        egui::Popup::close_all(ctx);
         self.message = None;
         self.picker = None;
         self.focus_editor = true;
@@ -834,6 +842,19 @@ impl App {
             Command::QuickFix => self.ask_fixes(),
             Command::Undo => self.step_through(false),
             Command::Redo => self.step_through(true),
+            Command::Copy => {
+                if let Some(tab) = self.tab() {
+                    clipboard::copy(ctx, &tab.document);
+                }
+            }
+            Command::Cut => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    clipboard::cut(ctx, &mut tab.document);
+                    tab.reveal(Reveal::Nearest);
+                }
+            }
+            // The text arrives in the next frame, for whatever has the keyboard by then.
+            Command::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
             Command::GoBack => {
                 if let Some((path, line, column)) = self.visited.pop()
                     && self.open_file(&path)
@@ -958,6 +979,7 @@ impl App {
         // The comparison can't be edited, so the keys for editing do nothing there.
         let in_editor = focused && self.comparing.is_none();
         let in_terminal = ctx.memory(|memory| memory.has_focus(terminal_id()));
+        let menu_open = egui::Popup::is_any_open(ctx);
         let mut commands = Vec::new();
         let mut escape = false;
         let mut typing = false;
@@ -973,6 +995,10 @@ impl App {
                     typing |= matches!(event, Event::Text(_));
                     return true;
                 };
+                // It closes the menu, and nothing else.
+                if menu_open && *key == Key::Escape {
+                    return true;
+                }
                 // The list is out of date if letters arrived just before this key.
                 if in_editor && !typing && modifiers.is_none() {
                     let used = self.fix_key(*key) || self.suggestion_key(*key);
@@ -1443,6 +1469,7 @@ impl App {
 
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        crate::widgets::notice_keys(&ctx);
         self.window_events(&ctx);
         if let Some(workspace) = &mut self.workspace {
             workspace.update();
@@ -1485,6 +1512,9 @@ impl App {
         }
         self.focus_editor = false;
         self.update_title(&ctx);
+        if self.merged {
+            crate::title_bar::remember(&ctx, crate::panels::BAR);
+        }
         if self.quitting {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }

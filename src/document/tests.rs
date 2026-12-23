@@ -161,6 +161,32 @@ fn next_occurrence_adds_cursors_and_wraps() {
 }
 
 #[test]
+fn whole_lines_are_pasted_above() {
+    let mut d = Document::from_text("one\ntwo\nthree");
+    let line = d.copy();
+    assert_eq!(line, "one\n");
+    d.select(6, 6);
+    d.paste_lines(&line);
+    assert_eq!(d.text(), "one\none\ntwo\nthree");
+    assert_eq!(d.position(d.primary().head), (2, 2), "still inside two");
+    d.undo();
+    assert_eq!(d.text(), "one\ntwo\nthree");
+
+    // Something that is selected makes way, as with any other text.
+    d.select(4, 7);
+    d.paste_lines(&line);
+    assert_eq!(d.text(), "one\none\n\nthree");
+    d.undo();
+
+    // Each cursor gets its own line back.
+    d.set_selections(vec![Selection::caret(1), Selection::caret(5)]);
+    let lines = d.copy();
+    assert_eq!(lines, "one\ntwo\n");
+    d.paste_lines(&lines);
+    assert_eq!(d.text(), "one\none\ntwo\ntwo\nthree");
+}
+
+#[test]
 fn copy_and_paste_with_several_cursors() {
     let mut d = Document::from_text("one two");
     d.set_selections(vec![Selection::new(0, 3), Selection::new(4, 7)]);

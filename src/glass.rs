@@ -38,7 +38,7 @@ pub fn panel(theme: &Theme) -> Glass {
         radius: 12.0,
         margin: Margin::ZERO,
         shadow: 0.0,
-        rim: if theme.dark { 0.30 } else { 0.75 },
+        rim: if theme.dark { 0.20 } else { 0.80 },
         lens: false,
     }
 }
@@ -49,8 +49,8 @@ pub fn popup(theme: &Theme) -> Glass {
         tint: theme.popup_glass,
         radius: 16.0,
         margin: Margin::same(10),
-        shadow: if theme.dark { 0.50 } else { 0.22 },
-        rim: if theme.dark { 0.50 } else { 0.90 },
+        shadow: if theme.dark { 0.55 } else { 0.20 },
+        rim: if theme.dark { 0.34 } else { 0.90 },
         lens: true,
     }
 }

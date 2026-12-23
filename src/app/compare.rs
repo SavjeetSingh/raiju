@@ -3,7 +3,7 @@
 
 use eframe::egui::{
     Align, Align2, CentralPanel, Color32, EventFilter, FontId, Frame, Id, Label, Layout, Modifiers,
-    Painter, Pos2, Rect, Response, RichText, Sense, Stroke, pos2,
+    Painter, Pos2, Rect, Response, Sense, Stroke, pos2,
     text::{LayoutJob, TextFormat},
     vec2,
 };
@@ -12,13 +12,15 @@ use super::*;
 use crate::{
     document::cell_width,
     git::{Change, Stretch, side_by_side},
-    panels::PAGE_CORNER,
+    icons,
+    panels::page,
     syntax::{Highlighter, Token},
     view::row_height,
+    widgets::{self, MEDIUM, NORMAL, WithHint, hint, icon_button, words},
 };
 
-const HEADER: f32 = 34.0;
-const TITLES: f32 = 24.0;
+const HEADER: f32 = 42.0;
+const TITLES: f32 = 28.0;
 const SCROLLBAR: f32 = 12.0;
 /// Rows that stay in view above a change when going there.
 const ABOVE: f64 = 3.0;
@@ -225,27 +227,43 @@ impl Comparison {
         let chosen = self.chosen.and_then(|at| changes.get(at).copied());
 
         let mut wanted = None;
+        page(ui.painter(), ui.available_rect_before_wrap(), theme);
         let (header, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), HEADER), Sense::hover());
         let builder = egui::UiBuilder::new()
-            .max_rect(header.shrink2(vec2(10.0, 4.0)))
+            .max_rect(header.shrink2(vec2(9.0, 4.0)))
             .layout(Layout::right_to_left(Align::Center));
         ui.scope_builder(builder, |ui| {
             let close = if deleted { "Close" } else { "Edit this file" };
-            if ui.button(close).on_hover_text("Esc").clicked() {
+            if ui.button(close).with_hint("Esc").clicked() {
                 wanted = Some(Wanted::Close);
             }
-            let several = ui.add_enabled(changes.len() > 1, egui::Button::new("Next"));
-            let keys = commands::keys_text(commands::entry(Command::NextChange));
-            if several.on_hover_text(keys).clicked() {
-                wanted = Some(Wanted::Step(true));
-            }
-            let several = ui.add_enabled(changes.len() > 1, egui::Button::new("Previous"));
-            if several.clicked() {
-                wanted = Some(Wanted::Step(false));
-            }
+            ui.add_space(4.0);
+            ui.add_enabled_ui(changes.len() > 1, |ui| {
+                ui.spacing_mut().item_spacing.x = 1.0;
+                let next = hint("Next change", Command::NextChange);
+                for (icon, hint, forward) in [
+                    (icons::NEXT, next.as_str(), true),
+                    (icons::PREVIOUS, "Previous change", false),
+                ] {
+                    if icon_button(ui, icon, hint, false, theme).clicked() {
+                        wanted = Some(Wanted::Step(forward));
+                    }
+                }
+            });
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let small = |text: String, color| RichText::new(text).size(12.5).color(color);
+                ui.spacing_mut().item_spacing.x = 9.0;
+                let (icon, color) = icons::of_file(&files::name_of(Path::new(name)));
+                let (place, _) = ui.allocate_exact_size(vec2(18.0, 16.0), Sense::hover());
+                let centre = place.center() + vec2(2.0, 0.0);
+                icon.paint(ui.painter(), centre, 15.0, theme.ansi[color]);
+                let small = |text: String, color| words(text, widgets::Look(12.5, NORMAL, color));
+                ui.scope(|ui| {
+                    // What comes after the name always fits.
+                    ui.set_max_width((ui.available_width() - 190.0).max(60.0));
+                    let look = widgets::Look(13.0, MEDIUM, theme.text);
+                    ui.add(Label::new(words(name, look)).truncate());
+                });
                 if !ready {
                     ui.label(small("Comparing…".into(), theme.dim));
                 } else if changes.is_empty() {
@@ -264,13 +282,11 @@ impl Comparison {
                         ui.label(small(format!("−{removed}"), theme.error));
                     }
                 }
-                ui.add(Label::new(small(name.into(), theme.text)).truncate());
             });
         });
 
         let area = ui.available_rect_before_wrap();
         let response = ui.interact(area, comparison_id(), Sense::click_and_drag());
-        ui.painter().rect_filled(area, PAGE_CORNER, theme.page);
         let middle = (area.center().x - SCROLLBAR / 2.0).round();
         let titles = Rect::from_min_size(area.min, vec2(area.width(), TITLES));
         // The last rows stay clear of the round corners.
@@ -286,16 +302,17 @@ impl Comparison {
         };
         for (left, title) in [(area.left(), before), (middle, now)] {
             ui.painter().with_clip_rect(titles).text(
-                pos2(left + 14.0, titles.center().y),
+                pos2(left + 15.0, titles.center().y),
                 Align2::LEFT_CENTER,
                 title,
                 FontId::proportional(12.0),
                 theme.dim,
             );
         }
-        let line = Stroke::new(1.0, theme.border);
-        ui.painter()
-            .hline(area.x_range(), titles.bottom() - 0.5, line);
+        let line = Stroke::new(1.0, theme.line);
+        for y in [titles.top() + 0.5, titles.bottom() - 0.5] {
+            ui.painter().hline(area.x_range(), y, line);
+        }
 
         // Where everything is.
         let font = FontId::monospace(size);

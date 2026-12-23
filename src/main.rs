@@ -21,13 +21,20 @@
 //! - `view.rs`      draws the text and handles typing
 //! - `wrap.rs`      splits long lines into rows
 //! - `panels.rs`    draws everything around the text
+//! - `theme.rs`     colours and fonts
+//! - `title_bar.rs` puts the tabs in the title bar
 //! - `glass.rs`     draws the glass that panels and pop-ups are made of
+//! - `widgets.rs`   the buttons, switches and other small parts
+//! - `icons.rs`     small drawings for buttons and lists
+//! - `menus.rs`     menus for a right-click, and boxes to type in
+//! - `clipboard.rs` copying and pasting
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent;
 mod app;
 mod branches;
+mod clipboard;
 mod code_help;
 mod commands;
 mod complete;
@@ -36,7 +43,9 @@ mod edits;
 mod git;
 mod glass;
 mod hover;
+mod icons;
 mod keys;
+mod menus;
 mod panels;
 mod recovery;
 mod screen;
@@ -46,8 +55,10 @@ mod shell;
 mod syntax;
 mod terminal;
 mod theme;
+mod title_bar;
 mod tools;
 mod view;
+mod widgets;
 mod workspace;
 mod wrap;
 
@@ -111,7 +122,7 @@ fn icon() -> IconData {
     const SIZE: usize = 64;
     const SAMPLES: usize = 4;
     let inside = |x: f32, y: f32| {
-        let points = panels::BOLT.map(|[x, y]| [0.2 + x * 0.6, 0.12 + y * 0.76]);
+        let points = widgets::BOLT.map(|[x, y]| [0.2 + x * 0.6, 0.12 + y * 0.76]);
         let mut inside = false;
         for (index, [ax, ay]) in points.into_iter().enumerate() {
             let [bx, by] = points[(index + 1) % points.len()];

@@ -1323,9 +1323,32 @@ impl Document {
         }
     }
 
+    /// Pastes whole lines above the ones with a cursor, which stays where it is in its line.
+    pub fn paste_lines(&mut self, text: &str) {
+        if !self.nothing_selected() {
+            return self.paste(text);
+        }
+        let lines: Vec<usize> = self.line_blocks().into_iter().flatten().collect();
+        let parts: Vec<&str> = text.split_inclusive('\n').collect();
+        // One line goes to each cursor when the counts match.
+        let each = parts.len() == lines.len();
+        let edits = lines.iter().enumerate().map(|(index, line)| {
+            let start = self.line_start(*line);
+            Edit {
+                range: start..start,
+                text: if each { parts[index] } else { text }.into(),
+            }
+        });
+        self.change(edits.collect(), None, Kind::Other);
+    }
+
+    pub fn nothing_selected(&self) -> bool {
+        self.selections.iter().all(Selection::is_empty)
+    }
+
     /// The selected text, or whole lines when nothing is selected.
     pub fn copy(&self) -> String {
-        if self.selections.iter().all(Selection::is_empty) {
+        if self.nothing_selected() {
             return self
                 .line_blocks()
                 .into_iter()
@@ -1344,7 +1367,7 @@ impl Document {
 
     pub fn cut(&mut self) -> String {
         let text = self.copy();
-        if self.selections.iter().all(Selection::is_empty) {
+        if self.nothing_selected() {
             self.delete_lines();
         } else {
             self.replace_selections("", Kind::Other);

@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Align, CentralPanel, CornerRadius, Frame, Id, Key, KeyboardShortcut, Label, Layout, Margin,
+    Align, CentralPanel, CornerRadius, Frame, Key, KeyboardShortcut, Label, Layout, Margin,
     Modifiers, OpenUrl, Panel, RichText, ScrollArea, Sense, TextEdit, vec2,
 };
 use serde::de::DeserializeOwned;
@@ -12,9 +12,12 @@ use serde::de::DeserializeOwned;
 use super::*;
 use crate::{
     agent::{Call, Chat, Event as News, Kind, Outcome},
-    commands, glass, keys,
-    panels::main_button,
+    commands, glass,
+    icons::{self, Icon},
+    keys, menus,
+    panels::note,
     shell::{Finished, Shell},
+    widgets::{BOLD, Look, NORMAL, WithHint, hint, icon_button, main_button, wide_button, words},
     workspace::{Workspace, path_key},
 };
 
@@ -728,10 +731,9 @@ impl App {
             .size_range(260.0..=800.0)
             .show_separator_line(false)
             .frame(Frame::new().inner_margin(Margin {
-                left: 6,
+                left: 8,
                 right: 8,
-                top: 2,
-                bottom: 2,
+                ..Margin::ZERO
             }))
             .show(ui, |ui| {
                 glass::panel(theme).show(ui, |ui| {
@@ -753,23 +755,33 @@ impl App {
 
     fn agent_header(&mut self, ui: &mut Ui, theme: &Theme) {
         let (mut close, mut restart) = (false, false);
-        ui.add_space(5.0);
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            ui.label(RichText::new("Agent").color(theme.text).strong());
-            if self.agent.spent > 0.0 {
-                let text = format!("about ${:.2}", self.agent.spent);
-                let hint = "What this chat cost so far, on your Claude account";
-                ui.label(RichText::new(text).size(12.0).color(theme.dim))
-                    .on_hover_text(hint);
+        let size = vec2(ui.available_width(), 38.0);
+        let (place, _) = ui.allocate_exact_size(size, Sense::hover());
+        let builder = egui::UiBuilder::new()
+            .max_rect(place.shrink2(vec2(7.0, 0.0)))
+            .layout(Layout::right_to_left(Align::Center));
+        ui.scope_builder(builder, |ui| {
+            ui.spacing_mut().item_spacing.x = 1.0;
+            let hide = hint("Close", Command::ToggleAgent);
+            close = icon_button(ui, icons::CROSS, &hide, false, theme).clicked();
+            if !self.agent.said.is_empty() {
+                let new = hint("New chat", Command::NewChat);
+                restart = icon_button(ui, icons::PLUS, &new, false, theme).clicked();
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(8.0);
-                close = ui.button("Close").clicked();
-                restart = !self.agent.said.is_empty() && ui.button("New chat").clicked();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (place, _) = ui.allocate_exact_size(vec2(21.0, 18.0), Sense::hover());
+                let centre = place.center() + vec2(3.0, 0.0);
+                icons::SPARK.paint(ui.painter(), centre, 17.0, theme.accent);
+                ui.label(words("Agent", Look(13.5, BOLD, theme.text)));
+                if self.agent.spent > 0.0 {
+                    let text = format!("about ${:.2}", self.agent.spent);
+                    let hint = "What this chat cost so far, on your Claude account";
+                    ui.label(words(text, Look(12.0, NORMAL, theme.dim)))
+                        .with_hint(hint);
+                }
             });
         });
-        ui.add_space(4.0);
         if restart {
             self.new_chat();
         } else if close {
@@ -778,34 +790,51 @@ impl App {
     }
 
     fn agent_welcome(&mut self, ui: &mut Ui, theme: &Theme) {
-        for text in [
-            "Claude can read this folder, change files and run commands for you.",
-            "What you write, and the files it reads, are sent to Anthropic. It costs money on \
-             your own Claude account.",
-            "It can't open hidden files, or files that Git ignores. Its changes stay unsaved \
-             until you save them.",
-            "Every command asks you first. A command you agree to can do anything that you can, \
-             so read it before you click.",
+        for (icon, text) in [
+            (
+                icons::SPARK,
+                "Claude can read this folder, change files and run commands for you.",
+            ),
+            (
+                icons::UP,
+                "What you write, and the files it reads, are sent to Anthropic. It costs \
+                 money on your own Claude account.",
+            ),
+            (
+                icons::LOCK,
+                "It can't open hidden files, or files that Git ignores. Its changes stay \
+                 unsaved until you save them.",
+            ),
+            (
+                icons::PROMPT,
+                "Every command asks you first. A command you agree to can do anything that \
+                 you can, so read it before you click.",
+            ),
         ] {
-            note(ui, text, theme);
+            let around = Margin {
+                left: 42,
+                ..Margin::symmetric(16, 7)
+            };
+            let shown = Frame::new()
+                .inner_margin(around)
+                .show(ui, |ui| ui.label(RichText::new(text).color(theme.dim)));
+            let at = shown.response.rect.left_top() + vec2(24.0, 16.0);
+            icon.paint(ui.painter(), at, 16.0, theme.text);
         }
         let mut allow = false;
-        Frame::new()
-            .inner_margin(Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                let button = main_button("Turn on for this folder", theme.accent, theme);
-                allow = ui.add(button).clicked();
-            });
-        note(
-            ui,
-            "To use your Claude plan instead, open Claude Code. It runs in the terminal, and \
-             saves its changes right away.",
-            theme,
-        );
         let mut plan = false;
         Frame::new()
-            .inner_margin(Margin::symmetric(12, 4))
-            .show(ui, |ui| plan = ui.button("Open Claude Code").clicked());
+            .inner_margin(Margin::symmetric(16, 10))
+            .show(ui, |ui| {
+                let button = main_button("Turn on for this folder", theme.accent, theme);
+                allow = wide_button(ui, button).clicked();
+                ui.add_space(16.0);
+                let about = "To use your Claude plan instead, open Claude Code. It runs in the \
+                             terminal, and saves its changes right away.";
+                ui.label(RichText::new(about).color(theme.dim));
+                ui.add_space(6.0);
+                plan = wide_button(ui, egui::Button::new("Open Claude Code")).clicked();
+            });
         if allow {
             self.allow_agent();
         }
@@ -819,14 +848,17 @@ impl App {
         let mut answer = None;
         Panel::bottom("agent_input")
             .resizable(false)
-            .frame(Frame::new().inner_margin(Margin::symmetric(10, 8)))
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(8))
             .show(ui, |ui| {
                 if self.agent.needs_key.is_some() {
                     return self.key_box(ui, theme);
                 }
                 if let Some((wanted, since)) = self.agent.question() {
-                    ui.label(RichText::new("Claude wants to run this command").strong());
+                    let title = "Claude wants to run this command";
+                    ui.label(words(title, Look(13.0, BOLD, theme.text)));
                     ui.label(RichText::new(&wanted.reason).color(theme.dim));
+                    ui.add_space(4.0);
                     // A long one scrolls, so the buttons stay on screen.
                     ScrollArea::vertical()
                         .id_salt("agent_command")
@@ -837,6 +869,7 @@ impl App {
                     if !left.is_zero() {
                         ui.ctx().request_repaint_after(left);
                     }
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if !left.is_zero() {
                             ui.disable();
@@ -849,38 +882,48 @@ impl App {
                             answer = Some(false);
                         }
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                 } else if !self.agent.busy && !self.agent.changed.is_empty() {
                     let count = count_of(self.agent.changed.len(), "file");
                     ui.horizontal_wrapped(|ui| {
+                        ui.add_space(4.0);
                         ui.label(RichText::new(format!("Changed {count}")).color(theme.dim));
                         save = !self.unsaved().is_empty() && ui.button("Save all").clicked();
                         undo = ui.button("Undo its changes").clicked();
                     });
                     ui.add_space(6.0);
                 }
-                let new_line = KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter);
-                let input = ui.add(
-                    TextEdit::multiline(&mut self.agent.words)
-                        .id(Id::unique("agent_words"))
+                let name = "agent_words";
+                let typing = ui.memory(|memory| memory.has_focus(egui::Id::unique(name)));
+                let line = if typing { theme.focus() } else { theme.line };
+                let card = Frame::new()
+                    .fill(theme.well)
+                    .stroke(egui::Stroke::new(1.0, line))
+                    .corner_radius(12)
+                    .inner_margin(4);
+                card.show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let new_line = KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter);
+                    let input = TextEdit::multiline(&mut self.agent.words)
                         .hint_text("What should it do?")
                         .return_key(new_line)
-                        .margin(vec2(8.0, 6.0))
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY),
-                );
-                if std::mem::take(&mut self.agent.take_focus) {
-                    input.request_focus();
-                }
-                let enter = |input: &egui::InputState| {
-                    input.key_pressed(Key::Enter) && input.modifiers.is_none()
-                };
-                send = input.has_focus() && ui.input(enter);
-                ui.horizontal(|ui| {
-                    if self.agent.busy {
-                        stop = ui.button("Stop").clicked();
+                        .frame(Frame::new().inner_margin(Margin::symmetric(8, 6)))
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY);
+                    let input = menus::bare_box(ui, name, input, theme);
+                    if std::mem::take(&mut self.agent.take_focus) {
+                        input.request_focus();
+                    }
+                    let enter = |input: &egui::InputState| {
+                        input.key_pressed(Key::Enter) && input.modifiers.is_none()
+                    };
+                    send = input.has_focus() && ui.input(enter);
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
                         let running = |it: &Work| matches!(it.state, State::Running(..));
-                        let text = if self.agent.stopping {
+                        let text = if !self.agent.busy {
+                            "Enter sends it"
+                        } else if self.agent.stopping {
                             "Stopping…"
                         } else if self.agent.question().is_some() {
                             "Waiting for you"
@@ -889,11 +932,23 @@ impl App {
                         } else {
                             "Working…"
                         };
-                        ui.label(RichText::new(text).color(theme.dim));
-                    } else {
-                        let ready = !self.agent.words.trim().is_empty();
-                        send |= ui.add_enabled(ready, egui::Button::new("Send")).clicked();
-                    }
+                        let color = if self.agent.busy {
+                            theme.dim
+                        } else {
+                            theme.faint
+                        };
+                        ui.label(words(text, Look(12.0, NORMAL, color)));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if self.agent.busy {
+                                stop = round_button(ui, None, "Stop", theme);
+                            } else {
+                                let ready = !self.agent.words.trim().is_empty();
+                                let button =
+                                    |ui: &mut Ui| round_button(ui, Some(icons::UP), "Send", theme);
+                                send |= ui.add_enabled_ui(ready, button).inner;
+                            }
+                        });
+                    });
                 });
             });
         if let Some(agreed) = answer {
@@ -919,17 +974,16 @@ impl App {
         if !reason.is_empty() {
             ui.label(RichText::new(reason).color(theme.error));
         }
-        ui.label(RichText::new("The agent needs a key for your Claude account").strong());
+        let title = "The agent needs a key for your Claude account";
+        ui.label(words(title, Look(13.0, BOLD, theme.text)));
         let about = "Make one on Claude's website and paste it here. Windows keeps it safe, \
                      and Raiju only sends it to Claude. If you signed in with “ant auth \
                      login” or set ANTHROPIC_API_KEY just now, restart Raiju instead.";
         ui.label(RichText::new(about).color(theme.dim));
         let input = TextEdit::singleline(&mut self.agent.key)
-            .id(Id::unique("agent_key"))
-            .password(true)
             .hint_text("sk-ant-…")
             .desired_width(f32::INFINITY);
-        ui.add(input);
+        menus::secret_box(ui, "agent_key", input, theme);
         let mut use_it = false;
         ui.horizontal(|ui| {
             let ready = !self.agent.key.trim().is_empty();
@@ -981,7 +1035,8 @@ impl App {
                 Frame::new()
                     .inner_margin(Margin::symmetric(12, 6))
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 8.0;
+                        ui.spacing_mut().item_spacing.y = 10.0;
+                        menus::look_for_words(ui);
                         for (index, said) in self.agent.said.iter().enumerate() {
                             if let Some(path) = show_said(ui, index, said, theme) {
                                 open = Some(path);
@@ -1002,22 +1057,26 @@ fn show_said(ui: &mut Ui, index: usize, said: &Said, theme: &Theme) -> Option<Pa
         Said::User(text) => {
             Frame::new()
                 .fill(theme.raised)
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(10, 7))
+                .corner_radius(CornerRadius::same(11))
+                .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.add(Label::new(RichText::new(text).color(theme.text)).wrap());
+                    let whole = ("Copy this message", text.as_str());
+                    menus::words(ui, RichText::new(text).color(theme.text), whole, theme);
                 });
         }
         Said::Claude(Kind::Progress, text) => {
-            ui.add(Label::new(RichText::new(text.trim()).color(theme.dim)).wrap());
+            let text = text.trim();
+            let whole = ("Copy this message", text);
+            menus::words(ui, RichText::new(text).color(theme.dim), whole, theme);
         }
         Said::Claude(Kind::Answer, text) => {
             for (is_code, part) in pieces(text) {
                 if is_code {
                     code(ui, &part, theme);
                 } else {
-                    ui.add(Label::new(RichText::new(part).color(theme.text)).wrap());
+                    let whole = ("Copy the whole answer", text.as_str());
+                    menus::words(ui, RichText::new(part).color(theme.text), whole, theme);
                 }
             }
         }
@@ -1028,7 +1087,7 @@ fn show_said(ui: &mut Ui, index: usize, said: &Said, theme: &Theme) -> Option<Pa
                 return None;
             };
             let label = ui.add(Label::new(text).truncate().sense(Sense::click()));
-            if label.on_hover_text("Go to this file").clicked() {
+            if label.with_hint("Go to this file").clicked() {
                 return Some(path.clone());
             }
         }
@@ -1053,28 +1112,49 @@ fn show_said(ui: &mut Ui, index: usize, said: &Said, theme: &Theme) -> Option<Pa
                 });
         }
         Said::Trouble(text) => {
-            ui.add(Label::new(RichText::new(text).color(theme.error)).wrap());
+            let whole = ("Copy this message", text.as_str());
+            menus::words(ui, RichText::new(text).color(theme.error), whole, theme);
         }
     }
     None
 }
 
-fn note(ui: &mut Ui, text: &str, theme: &Theme) {
-    Frame::new()
-        .inner_margin(Margin::symmetric(12, 6))
-        .show(ui, |ui| ui.label(RichText::new(text).color(theme.dim)));
+/// The button below the words: an arrow sends them, and a square stops the work.
+fn round_button(ui: &mut Ui, icon: Option<Icon>, hint: &str, theme: &Theme) -> bool {
+    let (place, button) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    let (fill, color) = match (icon.is_some() && ui.is_enabled(), button.hovered()) {
+        (true, false) => (theme.accent, theme.page.to_opaque()),
+        (true, true) => (theme.accent.gamma_multiply(0.85), theme.page.to_opaque()),
+        (false, true) => (theme.border, theme.text),
+        (false, false) => (theme.raised, theme.text),
+    };
+    let painter = ui.painter();
+    painter.circle_filled(place.center(), 13.0, fill);
+    match icon {
+        Some(icon) => icon.paint(painter, place.center(), 16.0, color),
+        None => {
+            let square = egui::Rect::from_center_size(place.center(), vec2(9.0, 9.0));
+            painter.rect_filled(square, 2.0, color);
+        }
+    }
+    if button.has_focus() {
+        painter.circle_stroke(place.center(), 13.0, egui::Stroke::new(1.5, theme.text));
+    }
+    button.with_hint(hint).clicked()
 }
 
 fn code(ui: &mut Ui, text: &str, theme: &Theme) {
-    Frame::new()
+    let shown = Frame::new()
         .fill(theme.well)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(8, 5))
+        .stroke(egui::Stroke::new(1.0, theme.line))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let text = RichText::new(text).monospace().color(theme.text);
-            ui.add(Label::new(text).wrap());
+            let words = RichText::new(text).monospace().color(theme.text);
+            menus::words(ui, words, ("Copy all of this", text), theme);
         });
+    menus::copy_button(ui, &shown.response, text, theme);
 }
 
 /// Splits an answer into text and code, which is between lines of ```.

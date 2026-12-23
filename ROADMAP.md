@@ -4,7 +4,11 @@
 
 - Tabs, undo and redo, many cursors, find and replace, search in all files, go to
   file / line / symbol, syntax colours, dark and light themes, safe saving, and
-  reopening where you left off.
+  reopening where you left off. On Windows 11 the tabs are in the title bar.
+- **Copy and paste** (Ctrl+C, Ctrl+X, Ctrl+V), also to and from other programs. A
+  right-click brings up a menu for it in the text, in a terminal, in a box to type in and
+  in the chat with the agent. With nothing selected, it copies or cuts the whole line, and
+  pasting puts that above the line with the cursor.
 - **Code help**, once turned on for a project: underlined mistakes, suggestions
   while typing, types on hover, exact go to definition (F12) and all uses
   (Shift+F12). It knows Rust, TypeScript, JavaScript, Python, Go, C/C++, C#, Java, Kotlin,
@@ -90,6 +94,12 @@ haven't been tried with theirs yet.
 | `src/syntax.rs` | Syntax colours |
 | `src/workspace.rs` | Listing and searching a folder |
 | `src/theme.rs` | Colours and fonts |
+| `src/title_bar.rs` | Puts the tabs in the title bar |
+| `src/glass.rs` | Draws the glass that panels and pop-ups are made of |
+| `src/widgets.rs` | The buttons, switches and other small parts |
+| `src/icons.rs` | Small drawings for buttons and lists |
+| `src/menus.rs` | Menus for a right-click, and boxes to type in |
+| `src/clipboard.rs` | Copying and pasting |
 | `installer/` | Makes the setup file for Windows |
 | `build.rs` | Puts the icon in `raiju.exe` |
 | `examples/terminal/` | The terminal editor from the lessons |

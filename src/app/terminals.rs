@@ -1,16 +1,16 @@
 //! The panel at the bottom that holds the terminals, with a tab for each.
 
 use eframe::egui::{
-    Align, Align2, CornerRadius, FontId, Frame, Id, Layout, Margin, Panel, Pos2, Rect, ScrollArea,
-    Sense, Stroke, Vec2, vec2,
+    Align, Align2, Frame, Id, Layout, Margin, Panel, Rect, ScrollArea, Sense, Vec2, vec2,
 };
 
 use super::*;
 use crate::{
     document::Selection,
-    glass,
+    glass, icons,
     screen::{self, Wanted, terminal_id},
     terminal::{Program, Size, Terminal},
+    widgets::{self, Look, NORMAL, hint, icon_button, lay_out, write},
 };
 use std::time::{Duration, Instant};
 
@@ -260,10 +260,8 @@ impl App {
             .size_range(110.0..=tallest)
             .show_separator_line(false)
             .frame(Frame::new().inner_margin(Margin {
-                left: 0,
-                right: 0,
-                top: 6,
-                bottom: 2,
+                top: 8,
+                ..Margin::ZERO
             }))
             .show(ui, |ui| {
                 let glass = glass::panel(theme).inner_margin(Margin {
@@ -317,22 +315,22 @@ impl App {
         let (header, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), HEADER), Sense::hover());
         let layout = Layout::right_to_left(Align::Center);
-        let inside = header.shrink2(vec2(10.0, 5.0));
+        let inside = header.shrink2(vec2(7.0, 5.0));
         let builder = egui::UiBuilder::new().max_rect(inside).layout(layout);
         ui.scope_builder(builder, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let hide = commands::entry(Command::ToggleTerminal);
-            let hint = format!("Hide ({})", commands::keys_text(hide));
-            if icon_button(ui, theme, &hint, chevron_down) {
+            ui.spacing_mut().item_spacing.x = 1.0;
+            let hide = hint("Hide", Command::ToggleTerminal);
+            if icon_button(ui, icons::NEXT, &hide, false, theme).clicked() {
                 action = Some(Action::Hide);
             }
-            let new = commands::entry(Command::NewTerminal);
-            let hint = format!("New terminal ({})", commands::keys_text(new));
-            if icon_button(ui, theme, &hint, plus) {
+            let new = hint("New terminal", Command::NewTerminal);
+            if icon_button(ui, icons::PLUS, &new, false, theme).clicked() {
                 action = Some(Action::New);
             }
             ui.add_space(8.0);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                // The wheel moves the tabs sideways.
+                ui.style_mut().always_scroll_the_only_direction = true;
                 ScrollArea::horizontal()
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
@@ -374,54 +372,33 @@ fn tab(
     active: bool,
     theme: &Theme,
 ) -> Option<Action> {
-    let mut name = terminal.name();
-    if name.chars().count() > 28 {
-        name = name.chars().take(27).chain(['…']).collect();
-    }
     let color = if active { theme.text } else { theme.dim };
-    let title = ui
-        .painter()
-        .layout_no_wrap(name, FontId::proportional(12.5), color);
-    let size = vec2(title.size().x + 60.0, ui.available_height());
+    let look = Look(12.5, NORMAL, color);
+    let title = lay_out(ui.painter(), &terminal.name(), look, 190.0);
+    let size = vec2(title.size().x + 62.0, ui.available_height());
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    widgets::back(ui, rect, &response, active, theme);
     let painter = ui.painter();
-    if active || response.hovered() {
-        let fill = if active {
-            theme.raised
-        } else {
-            theme.current_line
-        };
-        painter.rect_filled(rect, 9.0, fill);
-    }
-
     let prompt = match (&terminal.ended, active) {
         (Some(_), _) => theme.error,
         (None, true) => theme.accent,
-        (None, false) => theme.faint,
+        (None, false) => theme.dim,
     };
-    let at = rect.left_center() + vec2(17.0, 0.0);
-    let line = Stroke::new(1.7, prompt);
-    let points = [(-4.0, -4.0), (0.0, 0.0), (-4.0, 4.0)].map(|(x, y)| at + vec2(x, y));
-    painter.add(egui::Shape::line(points.into(), line));
-    painter.hline(at.x + 2.5..=at.x + 7.5, at.y + 4.5, line);
-
-    let place = rect.left_center() + vec2(33.0, -title.size().y / 2.0);
+    let icon = match terminal.program.is_agent {
+        true => icons::SPARK,
+        false => icons::PROMPT,
+    };
+    icon.paint(painter, rect.left_center() + vec2(18.0, 0.0), 14.0, prompt);
+    let place = rect.left_center() + vec2(31.0, -title.size().y / 2.0);
     painter.galley(place, title, color);
 
-    let cross = Rect::from_center_size(rect.right_center() - vec2(14.0, 0.0), vec2(16.0, 16.0));
+    let cross = Rect::from_center_size(rect.right_center() - vec2(15.0, 0.0), vec2(18.0, 18.0));
     let on_cross = response
         .interact_pointer_pos()
         .or(response.hover_pos())
         .is_some_and(|pointer| cross.contains(pointer));
     if response.hovered() || active {
-        if on_cross {
-            painter.rect_filled(cross, CornerRadius::same(4), theme.border);
-        }
-        let color = if on_cross { theme.text } else { theme.faint };
-        let stroke = Stroke::new(1.2, color);
-        let inner = Rect::from_center_size(cross.center(), vec2(6.0, 6.0));
-        painter.line_segment([inner.left_top(), inner.right_bottom()], stroke);
-        painter.line_segment([inner.right_top(), inner.left_bottom()], stroke);
+        widgets::cross(painter, cross, on_cross, theme);
     }
     if response.middle_clicked() || (response.clicked() && on_cross) {
         Some(Action::Close(index))
@@ -430,37 +407,6 @@ fn tab(
     } else {
         None
     }
-}
-
-fn icon_button(ui: &mut Ui, theme: &Theme, hint: &str, draw: fn(Pos2) -> Vec<[Pos2; 2]>) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 9.0, theme.raised);
-    }
-    let color = if response.hovered() {
-        theme.text
-    } else {
-        theme.dim
-    };
-    for line in draw(rect.center()) {
-        ui.painter().line_segment(line, Stroke::new(1.4, color));
-    }
-    response.on_hover_text(hint).clicked()
-}
-
-fn plus(centre: Pos2) -> Vec<[Pos2; 2]> {
-    vec![
-        [centre - vec2(5.0, 0.0), centre + vec2(5.0, 0.0)],
-        [centre - vec2(0.0, 5.0), centre + vec2(0.0, 5.0)],
-    ]
-}
-
-fn chevron_down(centre: Pos2) -> Vec<[Pos2; 2]> {
-    let tip = centre + vec2(0.0, 2.5);
-    vec![
-        [centre + vec2(-4.5, -2.0), tip],
-        [tip, centre + vec2(4.5, -2.0)],
-    ]
 }
 
 /// A line above the last output, saying that there won't be more.
@@ -472,21 +418,23 @@ fn ended(ui: &mut Ui, reason: &str, theme: &Theme) {
         .show(ui, |ui| {
             let (rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
-            let font = FontId::proportional(12.5);
             let painter = ui.painter();
-            let first = painter.text(
+            let look = Look(12.5, NORMAL, theme.error);
+            let first = write(
+                painter,
                 rect.left_center(),
                 Align2::LEFT_CENTER,
                 reason,
-                font.clone(),
-                theme.error,
+                look,
             );
-            painter.text(
-                first.right_center() + vec2(12.0, 0.0),
+            let at = first.right_center() + vec2(12.0, 0.0);
+            let look = Look(12.5, NORMAL, theme.dim);
+            write(
+                painter,
+                at,
                 Align2::LEFT_CENTER,
                 "Press Enter to start again",
-                font,
-                theme.dim,
+                look,
             );
         });
 }
