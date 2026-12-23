@@ -1,6 +1,8 @@
 //! Runs a shell, such as PowerShell, and keeps what is on its screen. The shell and its
 //! screen live on a background thread. `screen.rs` draws the result.
 
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
 use std::{
     borrow::Cow,
     io,
@@ -64,6 +66,8 @@ pub struct Listener {
     input: Arc<OnceLock<EventLoopSender>>,
     /// Set when the program wrote something.
     output: Arc<AtomicBool>,
+    /// Set when it did that for the first time.
+    started: Arc<AtomicBool>,
     wake: Wake,
 }
 
@@ -72,6 +76,7 @@ impl EventListener for Listener {
         match event {
             Event::Wakeup => {
                 self.output.store(true, Ordering::Relaxed);
+                self.started.store(true, Ordering::Relaxed);
                 (self.wake)();
             }
             // Programs wait for these, so they can't wait for the next frame.
@@ -163,6 +168,11 @@ pub struct Terminal {
     /// Something has been run in it.
     used: bool,
     output: Arc<AtomicBool>,
+    /// The shell is ready, because it said something.
+    #[cfg(windows)]
+    started: Arc<AtomicBool>,
+    #[cfg(windows)]
+    process: OwnedHandle,
     size: Size,
     input: EventLoopSender,
     news: Receiver<Event>,
@@ -180,10 +190,12 @@ impl Terminal {
         let (sender, news) = mpsc::channel();
         let input = Arc::new(OnceLock::new());
         let output = Arc::new(AtomicBool::new(false));
+        let started = Arc::new(AtomicBool::new(false));
         let listener = || Listener {
             news: sender.clone(),
             input: input.clone(),
             output: output.clone(),
+            started: started.clone(),
             wake: wake.clone(),
         };
         let config = Config {
@@ -206,6 +218,12 @@ impl Terminal {
             ..tty::Options::default()
         };
         let pty = tty::new(&options, size.into(), 0)?;
+        #[cfg(windows)]
+        let process = {
+            // SAFETY: the handle stays open for as long as `pty` is there.
+            let shell = unsafe { BorrowedHandle::borrow_raw(pty.child_watcher().raw_handle()) };
+            shell.try_clone_to_owned()?
+        };
         let work = EventLoop::new(term.clone(), listener(), pty, true, false)?;
         let sender = input.get_or_init(|| work.channel()).clone();
         work.spawn();
@@ -222,6 +240,10 @@ impl Terminal {
             running: false,
             used: false,
             output,
+            #[cfg(windows)]
+            started,
+            #[cfg(windows)]
+            process,
             size,
             input: sender,
             news,
@@ -336,6 +358,14 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
+        // Windows tells a shell that its window closes. One that is still starting would never
+        // hear that, and stay forever.
+        #[cfg(windows)]
+        if !self.started.load(Ordering::Relaxed) {
+            use windows_sys::Win32::System::Threading::TerminateProcess;
+            // SAFETY: the handle is open.
+            unsafe { TerminateProcess(self.process.as_raw_handle(), 1) };
+        }
         let _ = self.input.send(Msg::Shutdown);
     }
 }
@@ -470,6 +500,30 @@ mod tests {
         assert_eq!(bytes(Key::C, ctrl, plain), "\x03");
         assert_eq!(bytes(Key::Z, ctrl, plain), "\x1a");
         assert_eq!(key_bytes(Key::A, none, plain), None, "letters come as text");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_shell_that_is_still_starting_stops_too() {
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+        };
+        let cmd = Path::new("C:\\Windows\\System32\\cmd.exe");
+        let size = Size {
+            rows: 10,
+            columns: 60,
+        };
+        for wait in (0..60).step_by(5) {
+            let program = Program::new("cmd", cmd, &[]);
+            let folder = std::env::temp_dir();
+            let terminal = Terminal::start(program, 1, &folder, size, Arc::new(|| {})).unwrap();
+            let shell = terminal.process.try_clone().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            drop(terminal);
+            // SAFETY: the handle is open.
+            let ended = unsafe { WaitForSingleObject(shell.as_raw_handle(), 5000) };
+            assert_eq!(ended, WAIT_OBJECT_0, "closed after {wait} ms");
+        }
     }
 
     #[test]
