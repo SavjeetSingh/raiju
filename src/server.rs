@@ -117,8 +117,7 @@ fn run(
     wake: &Wake,
 ) -> Result<(), String> {
     let name = tool.program;
-    let missing = || format!("{name} isn't installed. To add it, run:\n{}", tool.install);
-    let program = tool.find().ok_or_else(missing)?;
+    let program = tool.find().ok_or_else(|| tool.missing())?;
     let mut child = quiet(&program)
         .args(tool.arguments)
         .current_dir(root)
@@ -172,6 +171,15 @@ fn talk(
         .map_err(|_| format!("{name} didn't start"))??;
     let initialized = json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} });
     write_message(input, &initialized).map_err(lost)?;
+    let settings = tool.settings();
+    if !settings.is_null() {
+        let message = json!({
+            "jsonrpc": "2.0",
+            "method": "workspace/didChangeConfiguration",
+            "params": { "settings": settings },
+        });
+        write_message(input, &message).map_err(lost)?;
+    }
     while let Ok(Outgoing::Message(message)) = outgoing.recv() {
         write_message(input, &message).map_err(lost)?;
     }
@@ -215,6 +223,7 @@ fn initialize(tool: &Tool, root: &Path) -> Value {
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
                     "completion": { "completionItem": {
                         "labelDetailsSupport": true,
+                        "snippetSupport": tool.wants_snippets,
                         // Lets it work out which `use` lines to add only once asked.
                         "resolveSupport": {
                             "properties": ["detail", "documentation", "additionalTextEdits"],
@@ -256,7 +265,7 @@ fn listen(
             Ok(Some(message)) => message,
             // Often an old version, which doesn't know how to do this yet.
             Ok(None) if !introduced => {
-                return format!("{name} didn't start. To update it, run:\n{}", tool.install);
+                return tool.silent();
             }
             Ok(None) => return format!("{name} stopped"),
             Err(error) => return format!("Lost contact with {name}: {error}"),
@@ -297,10 +306,11 @@ fn listen(
                     units,
                     triggers,
                     wants_asking: able["diagnosticProvider"].is_object(),
-                    formats: match &able["documentFormattingProvider"] {
-                        Value::Bool(can) => *can,
-                        options => options.is_object(),
-                    },
+                    formats: tool.tidies
+                        && match &able["documentFormattingProvider"] {
+                            Value::Bool(can) => *can,
+                            options => options.is_object(),
+                        },
                 });
                 wake();
             }

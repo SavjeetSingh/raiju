@@ -7,8 +7,9 @@
   reopening where you left off.
 - **Code help**, once turned on for a project: underlined mistakes, suggestions
   while typing, types on hover, exact go to definition (F12) and all uses
-  (Shift+F12). Rust uses rust-analyzer. TypeScript, JavaScript, Python, Go and
-  C/C++ need their own server too, and Raiju says how to install it.
+  (Shift+F12). It knows Rust, TypeScript, JavaScript, Python, Go, C/C++, C#, Java, Kotlin,
+  PHP, Ruby, Swift, Dart, Lua, shell scripts, HTML, CSS, JSON and YAML. Each needs its own
+  server: “Install code help for this language” in the list of commands adds it.
 - **Repairs**, also part of code help: rename a name everywhere (F2), quick fixes for an
   underlined mistake (Ctrl+.), and tidying the code on save. Python's server can't tidy.
   "Turn tidying on save on or off" is in the command list. Ctrl+Alt+S saves every file.
@@ -37,8 +38,9 @@
   from the output. Ctrl+C copies when text is selected, and stops the program otherwise.
 - **Files**: right-click the file list to create, rename or delete.
 
-Code help has been tried with the real servers for Rust, TypeScript and Python.
-Go and C/C++ haven't been tried yet.
+Code help has been tried with the real servers for Rust, TypeScript, Python, PHP, shell
+scripts, HTML, CSS, JSON and YAML. Go, C/C++, C#, Java, Kotlin, Ruby, Swift, Dart and Lua
+haven't been tried with theirs yet.
 
 - **An installer** for Windows, with "Open with Raiju" for files and folders. Run
   `installer\build.ps1` to make the setup file. It needs Inno Setup 6.

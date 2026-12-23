@@ -843,6 +843,7 @@ impl App {
             }
             Command::NextProblem => self.next_problem(),
             Command::ToggleCodeHelp => self.toggle_code_help(),
+            Command::InstallCodeHelp => self.install_code_help(),
             Command::ToggleFormat => {
                 self.format_on_save = !self.format_on_save;
                 self.inform(match self.format_on_save {

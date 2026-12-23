@@ -5,6 +5,8 @@ use eframe::egui::{Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 use super::*;
 use crate::panels::GAP;
 
+mod servers;
+
 struct Driver {
     ctx: Context,
     app: App,

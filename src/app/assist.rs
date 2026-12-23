@@ -56,6 +56,22 @@ impl App {
         }
     }
 
+    /// Runs the command that installs the active file's language server, in the terminal.
+    pub(super) fn install_code_help(&mut self) {
+        let Some(project) = self.project() else {
+            self.fail(NO_PROJECT);
+            return;
+        };
+        let tool = project.tool;
+        if tool.find().is_some() {
+            self.inform(format!("{} is already installed", tool.program));
+        } else if let Some(command) = tool.install_command() {
+            self.run_in_terminal(command.into(), project.folder);
+        } else {
+            self.inform(tool.missing());
+        }
+    }
+
     pub(super) fn next_problem(&mut self) {
         let project = self.project();
         let (Some(project), Some(tab)) = (project, self.tab()) else {
@@ -391,8 +407,11 @@ impl App {
         }
         // One colon alone is a type or a label. Two are a path.
         let one_colon = c == ':' && document.slice(head.saturating_sub(2)..head) != "::";
+        // The same goes for `>`, which only leads to a name in an arrow: `->`.
+        let no_arrow = c == '>' && document.slice(head.saturating_sub(2)..head) != "->";
         self.close_suggestions();
         if !one_colon
+            && !no_arrow
             && let Some(project) = self.project()
             && self.code_help.is_trigger(&project, c)
         {

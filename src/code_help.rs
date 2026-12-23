@@ -342,7 +342,7 @@ impl CodeHelp {
     /// Whether typing `c` should bring up suggestions.
     pub fn is_trigger(&self, project: &Project, c: char) -> bool {
         // Servers also list characters, such as quotes and spaces, that come up too often.
-        ".:@/".contains(c)
+        ".:@/>".contains(c)
             && self
                 .running(project)
                 .is_some_and(|running| running.triggers.iter().any(|name| *name == c.to_string()))

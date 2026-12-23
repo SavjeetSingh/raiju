@@ -21,6 +21,8 @@ pub struct Item {
     filter: String,
     sort: String,
     text: String,
+    /// For a snippet, the part of `text` to fill in, counted in characters.
+    gap: Option<Range<usize>>,
     /// Where the text it replaces starts.
     start: usize,
     /// How many letters after the cursor it also replaces.
@@ -172,7 +174,12 @@ impl Suggestions {
         let head = document.primary().head;
         let end = (head + item.after).min(document.len());
         let main = item.start.min(head)..end;
-        let mut edits = vec![(main.clone(), item.text.clone())];
+        let (text, gap) = match &item.gap {
+            Some(gap) => indent(document, main.start, &item.text, gap),
+            None => (item.text.clone(), 0..0),
+        };
+        let length = text.chars().count();
+        let mut edits = vec![(main.clone(), text)];
         edits.extend(
             item.extra
                 .iter()
@@ -180,6 +187,10 @@ impl Suggestions {
                 .filter(|(range, _)| !overlap(range, &main)),
         );
         document.complete(edits, end);
+        if item.gap.is_some() {
+            let start = document.primary().head.saturating_sub(length);
+            document.select(start + gap.start, start + gap.end);
+        }
     }
 }
 
@@ -213,6 +224,14 @@ impl Item {
             None => (word, 0),
         };
         let new_text = edit["newText"].as_str().or(text("insertText"));
+        let new_text = new_text.unwrap_or(label).replace("\r\n", "\n");
+        let (new_text, gap) = match raw["insertTextFormat"].as_u64() {
+            Some(2) => {
+                let (text, gap) = read_snippet(&new_text);
+                (text, Some(gap))
+            }
+            _ => (new_text, None),
+        };
         let description = raw["labelDetails"]["description"].as_str();
         Some(Self {
             label: label.to_string(),
@@ -220,13 +239,125 @@ impl Item {
             kind: kind(raw["kind"].as_u64().unwrap_or(0)),
             filter: text("filterText").unwrap_or(label).to_string(),
             sort: text("sortText").unwrap_or(label).to_string(),
-            text: new_text.unwrap_or(label).replace("\r\n", "\n"),
+            text: new_text,
+            gap,
             start,
             after,
             extra: extra_edits(raw, units),
             raw: raw.clone(),
         })
     }
+}
+
+/// Reads a snippet such as `color: ${1:red};$0`. Returns its plain text, and the first part
+/// to fill in, counted in characters.
+fn read_snippet(snippet: &str) -> (String, Range<usize>) {
+    let letters: Vec<char> = snippet.chars().collect();
+    let mut text = Vec::new();
+    let mut gaps = Vec::new();
+    snippet_part(&letters, &mut 0, false, &mut text, &mut gaps);
+    // Gap 0 is where the cursor ends up after all others.
+    gaps.sort_by_key(|(number, gap): &(u32, Range<usize>)| {
+        (*number == 0, *number, gap.start, gap.end)
+    });
+    let end = text.len()..text.len();
+    let gap = gaps.into_iter().next().map_or(end, |(_, gap)| gap);
+    (text.into_iter().collect(), gap)
+}
+
+/// Reads up to the end, or to the `}` that closes a gap when `inside` one.
+fn snippet_part(
+    letters: &[char],
+    at: &mut usize,
+    inside: bool,
+    text: &mut Vec<char>,
+    gaps: &mut Vec<(u32, Range<usize>)>,
+) {
+    let name = |at: &mut usize| {
+        let start = *at;
+        while letters
+            .get(*at)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+        {
+            *at += 1;
+        }
+        letters[start..*at].iter().collect::<String>()
+    };
+    while let Some(&c) = letters.get(*at) {
+        *at += 1;
+        let next = letters.get(*at).copied();
+        match (c, next) {
+            ('\\', Some(escaped)) if "$}\\".contains(escaped) => {
+                text.push(escaped);
+                *at += 1;
+            }
+            ('}', _) if inside => return,
+            ('$', Some('{')) => {
+                *at += 1;
+                let number = name(at).parse();
+                let start = text.len();
+                match letters.get(*at) {
+                    Some(':') => {
+                        *at += 1;
+                        snippet_part(letters, at, true, text, gaps);
+                    }
+                    // A choice, such as `${1|left,right|}`. The first one is filled in.
+                    Some('|') => {
+                        let rest = &letters[*at + 1..];
+                        let first = rest.iter().take_while(|c| !",|".contains(**c));
+                        text.extend(first);
+                        let close = letters[*at..].iter().position(|c| *c == '}');
+                        *at = close.map_or(letters.len(), |close| *at + close + 1);
+                    }
+                    _ => {
+                        let close = letters[*at..].iter().position(|c| *c == '}');
+                        *at = close.map_or(letters.len(), |close| *at + close + 1);
+                    }
+                }
+                if let Ok(number) = number {
+                    gaps.push((number, start..text.len()));
+                }
+            }
+            ('$', Some(first)) if first.is_ascii_alphanumeric() || first == '_' => {
+                // Names stand for things like the date, which Raiju leaves out.
+                if let Ok(number) = name(at).parse() {
+                    gaps.push((number, text.len()..text.len()));
+                }
+            }
+            _ => text.push(c),
+        }
+    }
+}
+
+/// Lines up the later lines of a snippet with the line it goes on, and uses the file's own
+/// kind of indentation.
+fn indent(
+    document: &Document,
+    at: usize,
+    text: &str,
+    gap: &Range<usize>,
+) -> (String, Range<usize>) {
+    let line = document.line(document.position(at).0).to_string();
+    let before: String = line
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    let step = document.indent_width().map(|width| " ".repeat(width));
+    let fit = |part: String| {
+        let part = part.replace('\n', &format!("\n{before}"));
+        match &step {
+            Some(step) => part.replace('\t', step),
+            None => part,
+        }
+    };
+    let part =
+        |range: Range<usize>| fit(text.chars().skip(range.start).take(range.len()).collect());
+    let start = part(0..gap.start);
+    let middle = part(gap.clone());
+    let end = part(gap.end..text.chars().count());
+    let from = start.chars().count();
+    let to = from + middle.chars().count();
+    (start + &middle + &end, from..to)
 }
 
 fn detail(raw: &Value) -> String {
@@ -365,6 +496,44 @@ mod tests {
         assert_eq!(document.slice(head..head + 1), ";");
         document.undo();
         assert_eq!(document.text(), "\n🦀 hash;\n", "one step");
+    }
+
+    #[test]
+    fn snippets_become_plain_text_with_a_gap() {
+        for (snippet, text, gap) in [
+            ("color: $0;", "color: ;", 7..7),
+            ("color: ${1:red};$0", "color: red;", 7..10),
+            ("${2:b} ${1:a}", "b a", 2..3),
+            ("${1:a ${2:é} c} d", "a é c d", 0..5),
+            ("align: ${1|left,right|}", "align: left", 7..11),
+            (r"\$a \} $TM_NAME|", "$a } |", 6..6),
+            ("plain", "plain", 5..5),
+            ("cost $ 5 }", "cost $ 5 }", 10..10),
+            ("${1:cut", "cut", 0..3),
+            ("${", "", 0..0),
+            ("${1|a", "a", 0..1),
+        ] {
+            assert_eq!(read_snippet(snippet), (text.to_string(), gap), "{snippet}");
+        }
+    }
+
+    #[test]
+    fn accepting_a_snippet_selects_its_gap() {
+        let item = json!({
+            "label": "scripts", "insertTextFormat": 2,
+            "insertText": "scripts {\n\t${1:name}\n}",
+        });
+        let text = "a\n    b\n    scr";
+        let (mut document, found) = suggest(text, text.len(), &json!([item]));
+        found.unwrap().accept(&mut document);
+        let expected = "a\n    b\n    scripts {\n        name\n    }";
+        assert_eq!(document.text(), expected);
+        assert_eq!(document.slice(document.primary().range()), "name");
+        document.type_char('x');
+        assert!(document.text().contains("        x\n"));
+        document.undo();
+        document.undo();
+        assert_eq!(document.text(), text);
     }
 
     #[test]

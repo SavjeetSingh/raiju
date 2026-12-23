@@ -165,6 +165,32 @@ static LANGUAGES: &[Language] = &[
         ..C_LIKE
     },
     Language {
+        name: "Swift",
+        extensions: &["swift"],
+        quotes: "\"",
+        long_quotes: &["\"\"\""],
+        keywords: "actor any as associatedtype async await break case catch class continue default \
+            defer deinit do else enum extension fallthrough fileprivate final for func get guard \
+            if import in indirect init inout internal is lazy let mutating nonisolated open \
+            operator override private protocol public repeat required rethrows return set some \
+            static struct subscript super switch throw throws try typealias unowned var weak \
+            where while",
+        constants: "true false nil self Self",
+        ..C_LIKE
+    },
+    Language {
+        name: "Dart",
+        extensions: &["dart"],
+        long_quotes: &["\"\"\"", "'''"],
+        keywords: "abstract as assert async await base break case catch class const continue \
+            covariant default deferred do dynamic else enum export extends extension external \
+            factory final finally for get if implements import in interface is late library mixin \
+            new on operator part required rethrow return sealed set show static super switch sync \
+            throw try typedef var void when while with yield bool double int num",
+        constants: "true false null this",
+        ..C_LIKE
+    },
+    Language {
         name: "Go",
         extensions: &["go"],
         long_quotes: &["`"],
@@ -177,7 +203,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "PHP",
-        extensions: &["php"],
+        extensions: &["php", "phtml"],
         keywords: "abstract and as break case catch class clone const continue declare default do \
             echo else elseif extends final finally fn for foreach function global if implements \
             include instanceof interface match namespace new or private protected public readonly \

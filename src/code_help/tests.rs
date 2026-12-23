@@ -110,6 +110,18 @@ fn finds_the_project_of_a_file() {
     assert_eq!((python.tool.language, &*python.folder), ("Python", root));
     assert!(help.project(Some(&root.join("a.go")), Some(root)).is_none());
 
+    // C# projects are named after themselves. The outermost one is read as a whole.
+    let code = root.join("app/Program.cs");
+    assert!(help.project(Some(&code), Some(root)).is_none());
+    fs::create_dir_all(root.join("app")).unwrap();
+    fs::write(root.join("app/Shop.csproj"), "").unwrap();
+    help.files_changed();
+    let app = help.project(Some(&code), Some(root)).unwrap();
+    assert_eq!((app.tool.language, &app.folder), ("C#", &root.join("app")));
+    fs::write(root.join("Shop.sln"), "").unwrap();
+    help.files_changed();
+    assert_eq!(help.project(Some(&code), Some(root)).unwrap().folder, root);
+
     // A library file uses the server it was reached from, and otherwise none.
     let library = root.join("node_modules/x/index.d.ts");
     assert!(help.project(Some(&library), Some(root)).is_none());
